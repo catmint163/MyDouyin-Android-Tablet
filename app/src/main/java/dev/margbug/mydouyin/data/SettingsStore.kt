@@ -11,6 +11,9 @@ enum class ThemeMode(val label: String) {
     DARK("深色")
 }
 
+const val DEFAULT_INTERFACE_SCALE = 85
+val INTERFACE_SCALE_RANGE = 75..115
+
 data class AppSettings(
     val themeMode: ThemeMode = ThemeMode.DARK,
     val defaultSpeed: Float = 1.0f,
@@ -21,7 +24,10 @@ data class AppSettings(
     val danmakuAreaRatio: Float = 0.65f,
     val biliPreferredQn: Int = 80,
     val backgroundPlayEnabled: Boolean = true,
-    val liquidGlassEnabled: Boolean = true
+    val liquidGlassEnabled: Boolean = true,
+    val interfaceScale: Int = DEFAULT_INTERFACE_SCALE,
+    val autoHidePlaybackControls: Boolean = true,
+    val stretchVideoToFill: Boolean = false
 )
 
 class SettingsStore(context: Context) {
@@ -43,7 +49,10 @@ class SettingsStore(context: Context) {
             danmakuAreaRatio = prefs.getFloat("danmaku_area_ratio", 0.65f),
             biliPreferredQn = prefs.getInt("bili_qn", 80),
             backgroundPlayEnabled = prefs.getBoolean("background_play_enabled", true),
-            liquidGlassEnabled = prefs.getBoolean("liquid_glass_enabled", true)
+            liquidGlassEnabled = prefs.getBoolean("liquid_glass_enabled", true),
+            interfaceScale = prefs.getInt("interface_scale", DEFAULT_INTERFACE_SCALE).coerceIn(INTERFACE_SCALE_RANGE),
+            autoHidePlaybackControls = prefs.getBoolean("auto_hide_playback_controls", true),
+            stretchVideoToFill = prefs.getBoolean("stretch_video_to_fill", false)
         )
     }
 
@@ -61,6 +70,9 @@ class SettingsStore(context: Context) {
             .putInt("bili_qn", next.biliPreferredQn)
             .putBoolean("background_play_enabled", next.backgroundPlayEnabled)
             .putBoolean("liquid_glass_enabled", next.liquidGlassEnabled)
+            .putInt("interface_scale", next.interfaceScale)
+            .putBoolean("auto_hide_playback_controls", next.autoHidePlaybackControls)
+            .putBoolean("stretch_video_to_fill", next.stretchVideoToFill)
             .apply()
     }
 }

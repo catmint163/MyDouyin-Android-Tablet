@@ -18,7 +18,6 @@ import dev.margbug.mydouyin.data.model.HgRankItem
 import dev.margbug.mydouyin.data.model.HgSeries
 import dev.margbug.mydouyin.data.model.HgSeriesDetailResponse
 import dev.margbug.mydouyin.data.model.HubHistoryItem
-import dev.margbug.mydouyin.data.model.HubSearchResponse
 
 enum class DouyinSubTab(val label: String) {
     RECOMMEND("推荐"),
@@ -42,6 +41,7 @@ enum class BiliSubTab(val label: String) {
 
 @Stable
 class DouyinSessionState {
+    var autoNext by mutableStateOf(false)
     var lastRefreshSignal by mutableIntStateOf(0)
     var activeTab by mutableStateOf(DouyinSubTab.RECOMMEND)
     var feedVideos by mutableStateOf<List<DyVideo>>(emptyList())
@@ -120,12 +120,6 @@ class BiliSessionState {
 @Stable
 class SearchSessionState {
     var query by mutableStateOf("")
-    var selectedIdx by mutableIntStateOf(0)
-    var loading by mutableStateOf(false)
-    var result by mutableStateOf<HubSearchResponse?>(null)
-    var hotDy by mutableStateOf<List<String>>(emptyList())
-    var hotBili by mutableStateOf<List<String>>(emptyList())
-    val listState = LazyListState()
 }
 
 @Stable

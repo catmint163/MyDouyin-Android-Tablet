@@ -100,6 +100,7 @@ dependencies {
     implementation(libs.coil.network.okhttp)
 
     implementation(libs.okhttp)
+    implementation("com.google.zxing:core:3.5.3")
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.kotlinx.coroutines.android)
 }

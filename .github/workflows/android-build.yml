@@ -109,6 +109,13 @@ jobs:
             echo "KEY_PASSWORD=mydouyin123" >> "$GITHUB_ENV"
           fi
 
+      - name: Package the upstream seven-source core (arm64-v8a)
+        run: |
+          archive="$RUNNER_TEMP/mydouyin-tv-0.2.80-arm64-v8a.apk"
+          curl -fsSL --retry 3 https://github.com/margbug01/MyDouyin/releases/download/v0.2.80/mydouyin-tv-0.2.80-arm64-v8a.apk -o "$archive"
+          echo "5fb9801ddb34529757341ecc8bc4e9fdd3d84532a5fad983752e42c77283e79e  $archive" | sha256sum --check
+          unzip -p "$archive" lib/arm64-v8a/libmydouyin_core.so > app/src/main/jniLibs/arm64-v8a/libmydouyin_core.so
+
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:

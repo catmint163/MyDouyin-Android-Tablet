@@ -15,10 +15,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import dev.margbug.mydouyin.data.ThemeMode
 
-enum class AppMode(val label: String, val accent: Color) {
-    DOUYIN("抖音", Color(0xFFFF2D55)),
-    HONGGUO("红果短剧", Color(0xFFFF5E3A)),
-    BILI("B站", Color(0xFFFF6B9A))
+enum class AppMode(val label: String, val brand: String, val sourceId: String, val accent: Color) {
+    DOUYIN("抖音", "MyDouyin", "douyin", Color(0xFFFF2D55)),
+    HONGGUO("红果短剧", "MyHongguo", "hongguo", Color(0xFFFF5E3A)),
+    TIKTOK("TikTok", "MyTikTok", "tiktok", Color(0xFF25F4EE)),
+    BILI("B站", "MyBili", "bili", Color(0xFFFF6B9A)),
+    YOUTUBE("YouTube", "MyYouTube", "youtube", Color(0xFFFF4545)),
+    RENREN("人人视频", "MyRenren", "renren", Color(0xFFB58CFF)),
+    TVBOX("TVBox 影视", "MyTV", "tvbox", Color(0xFF0EA5E9))
 }
 
 @Immutable
@@ -74,6 +78,13 @@ private val LightCupertino = CupertinoColors(
 )
 
 val LocalCupertinoColors = staticCompositionLocalOf { DarkCupertino }
+
+internal fun CupertinoColors.forPlaybackOverlay(): CupertinoColors = DarkCupertino.copy(
+    accent = accent,
+    secondaryLabel = Color(0xCCEDEDF5),
+    tertiaryLabel = Color(0xABEDEDF5),
+    systemBlue = Color(0xFF82C4FF)
+)
 
 private val CupertinoTypography = Typography(
     headlineLarge = TextStyle(fontSize = 32.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.5).sp),

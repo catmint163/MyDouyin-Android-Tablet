@@ -11,7 +11,8 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTapGestures
+import dev.margbug.mydouyin.ui.components.detectPlaybackTaps
+import dev.margbug.mydouyin.ui.components.RegisterFeedPlaybackControls
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -42,8 +43,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.media3.common.Player
-import androidx.media3.ui.AspectRatioFrameLayout
 import coil3.compose.AsyncImage
+import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.hazeSource
+import dev.margbug.mydouyin.ui.cupertino.LocalHazeState
 import dev.margbug.mydouyin.core.CoreManager
 import dev.margbug.mydouyin.data.AppSettings
 import dev.margbug.mydouyin.data.CoreRepository
@@ -53,7 +56,6 @@ import dev.margbug.mydouyin.data.model.HubHistoryItem
 import dev.margbug.mydouyin.player.MediaTrackMeta
 import dev.margbug.mydouyin.ui.components.*
 import dev.margbug.mydouyin.ui.cupertino.CupertinoGlassSurface
-import dev.margbug.mydouyin.ui.cupertino.LiquidGlassSegmentedControl
 import dev.margbug.mydouyin.ui.cupertino.SoftLightOptionOverlay
 import dev.margbug.mydouyin.ui.cupertino.SoftLightSurface
 import dev.margbug.mydouyin.ui.cupertino.cupertinoPressScale
@@ -77,6 +79,7 @@ fun HongguoScreen(
     modifier: Modifier = Modifier
 ) {
     val c = LocalCupertinoColors.current
+    val tabletLayout = LocalTabletLayout.current
     val scope = rememberCoroutineScope()
 
     fun loadDiscover(reset: Boolean) {
@@ -150,11 +153,11 @@ fun HongguoScreen(
     val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val contentTopPad by animateDpAsState(
-        targetValue = statusTop + if (showSubTabs) 104.dp else 60.dp,
+        targetValue = if (showSubTabs) statusTop + 106.dp else 0.dp,
         animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMediumLow),
         label = "hgContentTopPad"
     )
-    val floatingBottomPad = navBottom + 100.dp
+    val floatingBottomPad = navBottom + if (tabletLayout) 20.dp else 100.dp
 
     Box(modifier = modifier.fillMaxSize().background(c.background)) {
         when (state.activeTab) {
@@ -353,7 +356,7 @@ fun HongguoScreen(
                     } else if (state.searchResults.isNotEmpty()) {
                         LazyVerticalGrid(
                             state = state.searchGridState,
-                            columns = GridCells.Fixed(2),
+                            columns = if (tabletLayout) GridCells.Adaptive(180.dp) else GridCells.Fixed(2),
                             contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 8.dp, bottom = floatingBottomPad),
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                             verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -405,14 +408,13 @@ fun HongguoScreen(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .statusBarsPadding()
-                .padding(top = 56.dp)
+                .padding(top = 58.dp)
         ) {
-            LiquidGlassSegmentedControl(
+            FloatingTabs(
                 items = HgTab.entries,
                 selectedIndex = state.activeTab.ordinal,
                 labelOf = { it.label },
                 onSelect = { state.activeTab = HgTab.entries[it] },
-                height = 36.dp,
                 modifier = Modifier.width(244.dp)
             )
         }
@@ -431,6 +433,7 @@ private fun HongguoFeedVideoPage(
     onOpenEpisodes: () -> Unit
 ) {
     val c = LocalCupertinoColors.current
+    val tabletLayout = LocalTabletLayout.current
     val haptic = LocalHapticFeedback.current
     val clock = remember(series.id) { PlaybackClock() }
 
@@ -441,7 +444,6 @@ private fun HongguoFeedVideoPage(
     var isPlaying by remember(series.id) { mutableStateOf(true) }
     var speed by remember { mutableFloatStateOf(settings.defaultSpeed) }
     var longPressBoosting by remember(series.id) { mutableStateOf(false) }
-    var showControls by remember(series.id) { mutableStateOf(true) }
     var menuExpanded by remember(series.id) { mutableStateOf(false) }
     var showSpeedPicker by remember(series.id) { mutableStateOf(false) }
     var showDanmaku by remember { mutableStateOf(settings.danmakuEnabled) }
@@ -451,6 +453,8 @@ private fun HongguoFeedVideoPage(
     var seekToMs by remember(series.id) { mutableStateOf<Long?>(null) }
     val initialResumeMs = remember(series.id) { state.savedPositions[series.id] ?: 0L }
     var showComments by remember(series.id) { mutableStateOf(false) }
+    val controls = rememberPlaybackControls(series.id, showComments || showSpeedPicker || menuExpanded)
+    RegisterFeedPlaybackControls(controls, isActive)
     var errMsg by remember(series.id) { mutableStateOf<String?>(null) }
 
     val boostSpeed = if (speed >= 2.0f) 3.0f else 2.0f
@@ -506,256 +510,260 @@ private fun HongguoFeedVideoPage(
         }
     }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color.Black)
-            .pointerInput(series.id) {
-                detectTapGestures(
-                    onPress = {
-                        try {
-                            tryAwaitRelease()
-                        } finally {
-                            longPressBoosting = false
+    val mediaHaze = remember { HazeState() }
+    Box(Modifier.fillMaxSize().background(Color.Black)) {
+        Box(
+            modifier = Modifier.fillMaxSize()
+                .observePlaybackControls(controls)
+                .pointerInput(series.id, controls.autoHide) {
+                    detectPlaybackTaps(
+                        controls,
+                        onTogglePlayback = { isPlaying = !isPlaying },
+                        onPress = {
+                            try {
+                                tryAwaitRelease()
+                            } finally {
+                                longPressBoosting = false
+                            }
+                        },
+                        onLongPress = {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            longPressBoosting = true
                         }
+                    )
+                }
+        ) {
+            if (proxyUrl != null) {
+                ExoVideoPlayer(
+                    url = proxyUrl,
+                    isActive = isActive,
+                    isPlayingRequested = isPlaying,
+                    speed = effectiveSpeed,
+                    repeatMode = Player.REPEAT_MODE_ONE,
+                    seekToMs = seekToMs,
+                    initialPositionMs = initialResumeMs,
+                    playbackClock = clock,
+                    mediaMeta = MediaTrackMeta(
+                        id = firstEpId.ifBlank { series.id },
+                        title = "${series.title} · 第1集",
+                        artist = series.actors.firstOrNull().orEmpty().ifBlank { "红果短剧" },
+                        sourceLabel = "红果短剧",
+                        artworkUrl = CoreManager.imageUrl("hg", series.coverUrl).orEmpty()
+                    ),
+                    onPositionUpdate = { p, d ->
+                        posMs = p
+                        if (p > 0L) state.savedPositions[series.id] = p
+                        if (d > 0L) durMs = d
                     },
-                    onTap = {
-                        showControls = !showControls
-                        if (!showControls) menuExpanded = false
-                    },
-                    onDoubleTap = { isPlaying = !isPlaying },
-                    onLongPress = {
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        longPressBoosting = true
-                    }
+                    onSeekConsumed = { seekToMs = null },
+                    onIsPlayingChanged = { playing -> isPlaying = playing },
+                    onSkipNext = onSkipNext,
+                    onSkipPrevious = onSkipPrevious,
+                    onError = { errMsg = it },
+                    modifier = Modifier.fillMaxSize().hazeSource(mediaHaze)
+                )
+            } else {
+                AsyncImage(
+                    model = CoreManager.imageUrl("hg", series.coverUrl),
+                    contentDescription = series.title,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxSize().hazeSource(mediaHaze)
                 )
             }
-    ) {
-        if (proxyUrl != null) {
-            ExoVideoPlayer(
-                url = proxyUrl,
-                isActive = isActive,
-                isPlayingRequested = isPlaying,
-                speed = effectiveSpeed,
-                repeatMode = Player.REPEAT_MODE_ONE,
-                resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT,
-                seekToMs = seekToMs,
-                initialPositionMs = initialResumeMs,
-                playbackClock = clock,
-                mediaMeta = MediaTrackMeta(
-                    id = firstEpId.ifBlank { series.id },
-                    title = "${series.title} · 第1集",
-                    artist = series.actors.firstOrNull().orEmpty().ifBlank { "红果短剧" },
-                    sourceLabel = "红果短剧",
-                    artworkUrl = CoreManager.imageUrl("hg", series.coverUrl).orEmpty()
-                ),
-                onPositionUpdate = { p, d ->
-                    posMs = p
-                    if (p > 0L) state.savedPositions[series.id] = p
-                    if (d > 0L) durMs = d
-                },
-                onSeekConsumed = { seekToMs = null },
-                onIsPlayingChanged = { playing -> isPlaying = playing },
-                onSkipNext = onSkipNext,
-                onSkipPrevious = onSkipPrevious,
-                onError = { errMsg = it },
-                modifier = Modifier.fillMaxSize()
+
+            DanmakuOverlay(
+                items = danmakuList,
+                clock = clock,
+                enabled = showDanmaku && isActive,
+                opacity = settings.danmakuOpacity,
+                speedFactor = settings.danmakuSpeed,
+                fontScale = settings.danmakuFontScale,
+                areaRatio = settings.danmakuAreaRatio,
+                modifier = Modifier.statusBarsPadding().padding(
+                    top = if (tabletLayout) 118.dp else 104.dp,
+                    bottom = if (tabletLayout) 136.dp else 180.dp
+                )
             )
-        } else {
-            AsyncImage(
-                model = CoreManager.imageUrl("hg", series.coverUrl),
-                contentDescription = series.title,
-                contentScale = ContentScale.Fit,
-                modifier = Modifier.fillMaxSize()
-            )
-        }
 
-        DanmakuOverlay(
-            items = danmakuList,
-            clock = clock,
-            enabled = showDanmaku && isActive,
-            opacity = settings.danmakuOpacity,
-            speedFactor = settings.danmakuSpeed,
-            fontScale = settings.danmakuFontScale,
-            areaRatio = settings.danmakuAreaRatio,
-            modifier = Modifier.statusBarsPadding().padding(top = 104.dp, bottom = 180.dp)
-        )
-
-        AnimatedVisibility(
-            visible = longPressBoosting,
-            enter = fadeIn(),
-            exit = fadeOut(),
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .statusBarsPadding()
-                .padding(top = 108.dp)
-        ) {
-            SoftLightSurface(shape = CircleShape, onDarkMedia = true, blurRadius = 24.dp) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
-                ) {
-                    Icon(Icons.Default.FastForward, contentDescription = null, tint = c.accent, modifier = Modifier.size(16.dp))
-                    Text("${boostSpeed}x 倍速播放中", color = Color.White, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
-                }
-            }
-        }
-
-        if (!isPlaying && errMsg == null) {
-            SoftLightSurface(
-                shape = CircleShape,
-                onDarkMedia = true,
-                blurRadius = 22.dp,
+            AnimatedVisibility(
+                visible = longPressBoosting,
+                enter = fadeIn(),
+                exit = fadeOut(),
                 modifier = Modifier
-                    .align(Alignment.Center)
-                    .size(64.dp)
-                    .clickable { isPlaying = true }
+                    .align(Alignment.TopCenter)
+                    .statusBarsPadding()
+                    .padding(top = 108.dp)
             ) {
-                Icon(Icons.Default.PlayArrow, contentDescription = "播放", tint = Color.White, modifier = Modifier.size(36.dp).align(Alignment.Center))
-            }
-        }
-
-        if (errMsg != null) {
-            SoftLightSurface(
-                shape = RoundedCornerShape(14.dp),
-                onDarkMedia = true,
-                modifier = Modifier.align(Alignment.Center).padding(horizontal = 24.dp)
-            ) {
-                Text(errMsg ?: "", color = Color(0xFFFF6961), style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(12.dp))
-            }
-        }
-
-        AnimatedVisibility(
-            visible = showControls,
-            enter = fadeIn(),
-            exit = fadeOut(),
-            modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(
-                        Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.82f)))
-                    )
-                    .navigationBarsPadding()
-                    .padding(start = 16.dp, end = 16.dp, bottom = 84.dp, top = 40.dp)
-            ) {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                SoftLightSurface(shape = CircleShape, onDarkMedia = true, blurRadius = 24.dp) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
                     ) {
-                        val epTotal = detail?.episodes?.size ?: series.episodeCount
-                        SoftLightSurface(
-                            shape = CircleShape,
-                            onDarkMedia = true,
-                            tintOverride = c.accent.copy(alpha = 0.86f),
-                            blurRadius = 20.dp,
-                            modifier = Modifier.clickable(onClick = onOpenEpisodes)
+                        Icon(Icons.Default.FastForward, contentDescription = null, tint = c.accent, modifier = Modifier.size(16.dp))
+                        Text("${boostSpeed}x 倍速播放中", color = Color.White, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+
+            if (!isPlaying && errMsg == null) {
+                SoftLightSurface(
+                    shape = CircleShape,
+                    onDarkMedia = true,
+                    blurRadius = 22.dp,
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .size(64.dp)
+                        .clickable { isPlaying = true }
+                ) {
+                    Icon(Icons.Default.PlayArrow, contentDescription = "播放", tint = Color.White, modifier = Modifier.size(36.dp).align(Alignment.Center))
+                }
+            }
+
+            if (errMsg != null) {
+                SoftLightSurface(
+                    shape = RoundedCornerShape(14.dp),
+                    onDarkMedia = true,
+                    modifier = Modifier.align(Alignment.Center).padding(horizontal = 24.dp)
+                ) {
+                    Text(errMsg ?: "", color = Color(0xFFFF6961), style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(12.dp))
+                }
+            }
+
+            AnimatedVisibility(
+                visible = controls.visible,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(
+                            Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.82f)))
+                        )
+                        .navigationBarsPadding()
+                        .padding(start = 16.dp, end = 16.dp, bottom = if (tabletLayout) 22.dp else 84.dp, top = 40.dp)
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                            val epTotal = detail?.episodes?.size ?: series.episodeCount
+                            SoftLightSurface(
+                                shape = CircleShape,
+                                onDarkMedia = true,
+                                tintOverride = c.accent.copy(alpha = 0.86f),
+                                blurRadius = 20.dp,
+                                modifier = Modifier.clickable(onClick = onOpenEpisodes)
                             ) {
-                                Icon(Icons.Default.VideoLibrary, contentDescription = null, tint = Color.White, modifier = Modifier.size(15.dp))
-                                Text(
-                                    text = if (epTotal > 0) "剧集 · 共${epTotal}集" else "进入剧集",
-                                    color = Color.White,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.Bold
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                                ) {
+                                    Icon(Icons.Default.VideoLibrary, contentDescription = null, tint = Color.White, modifier = Modifier.size(15.dp))
+                                    Text(
+                                        text = if (epTotal > 0) "剧集 · 共${epTotal}集" else "进入剧集",
+                                        color = Color.White,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                            val metaTag = listOf(series.category, if (series.score.isNotBlank()) "${series.score}分" else "")
+                                .filter { it.isNotBlank() }
+                                .joinToString(" · ")
+                            if (metaTag.isNotBlank()) {
+                                Text(metaTag, color = Color.White.copy(alpha = 0.82f), style = MaterialTheme.typography.labelMedium)
                             }
                         }
-                        val metaTag = listOf(series.category, if (series.score.isNotBlank()) "${series.score}分" else "")
-                            .filter { it.isNotBlank() }
-                            .joinToString(" · ")
-                        if (metaTag.isNotBlank()) {
-                            Text(metaTag, color = Color.White.copy(alpha = 0.82f), style = MaterialTheme.typography.labelMedium)
-                        }
-                    }
 
-                    Text(
-                        text = series.title,
-                        color = Color.White,
-                        fontWeight = FontWeight.Bold,
-                        style = MaterialTheme.typography.titleMedium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.clickable(onClick = onOpenEpisodes)
-                    )
-                    if (series.abstract.isNotBlank()) {
                         Text(
-                            text = series.abstract,
-                            color = Color.White.copy(alpha = 0.85f),
-                            maxLines = 2,
+                            text = series.title,
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                            style = MaterialTheme.typography.titleMedium,
+                            maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            style = MaterialTheme.typography.bodySmall
+                            modifier = Modifier.clickable(onClick = onOpenEpisodes)
+                        )
+                        if (series.abstract.isNotBlank()) {
+                            Text(
+                                text = series.abstract,
+                                color = Color.White.copy(alpha = 0.85f),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+
+                        CompactPlayerDock(
+                            isPlaying = isPlaying,
+                            onTogglePlay = { isPlaying = !isPlaying },
+                            posMs = posMs,
+                            durMs = durMs,
+                            onSeek = { seekToMs = it },
+                            menuExpanded = menuExpanded,
+                            onToggleMenu = { menuExpanded = !menuExpanded },
+                            menuActions = listOf(
+                                DockMenuAction("剧集", Icons.Default.List, active = true) {
+                                    menuExpanded = false
+                                    onOpenEpisodes()
+                                },
+                                DockMenuAction("评论", Icons.AutoMirrored.Filled.Comment) {
+                                    menuExpanded = false
+                                    showComments = true
+                                },
+                                DockMenuAction(if (showDanmaku) "弹幕开" else "弹幕关", Icons.Default.Subtitles, active = showDanmaku) {
+                                    showDanmaku = !showDanmaku
+                                },
+                                DockMenuAction("${speed}x", Icons.Default.Speed) {
+                                    menuExpanded = false
+                                    showSpeedPicker = true
+                                },
+                                DockMenuAction("-10s", Icons.Default.Replay10) {
+                                    seekToMs = (posMs - 10_000L).coerceAtLeast(0L)
+                                },
+                                DockMenuAction("+10s", Icons.Default.Forward10) {
+                                    seekToMs = (posMs + 10_000L).coerceAtMost(durMs.coerceAtLeast(0L))
+                                }
+                            ),
+                            rightIcon = Icons.Default.List,
+                            rightContentDescription = "观看剧集",
+                            rightTint = c.accent,
+                            onRightClick = onOpenEpisodes
                         )
                     }
-
-                    CompactPlayerDock(
-                        isPlaying = isPlaying,
-                        onTogglePlay = { isPlaying = !isPlaying },
-                        posMs = posMs,
-                        durMs = durMs,
-                        onSeek = { seekToMs = it },
-                        menuExpanded = menuExpanded,
-                        onToggleMenu = { menuExpanded = !menuExpanded },
-                        menuActions = listOf(
-                            DockMenuAction("剧集", Icons.Default.List, active = true) {
-                                menuExpanded = false
-                                onOpenEpisodes()
-                            },
-                            DockMenuAction("评论", Icons.AutoMirrored.Filled.Comment) {
-                                menuExpanded = false
-                                showComments = true
-                            },
-                            DockMenuAction(if (showDanmaku) "弹幕开" else "弹幕关", Icons.Default.Subtitles, active = showDanmaku) {
-                                showDanmaku = !showDanmaku
-                            },
-                            DockMenuAction("${speed}x", Icons.Default.Speed) {
-                                menuExpanded = false
-                                showSpeedPicker = true
-                            },
-                            DockMenuAction("-10s", Icons.Default.Replay10) {
-                                seekToMs = (posMs - 10_000L).coerceAtLeast(0L)
-                            },
-                            DockMenuAction("+10s", Icons.Default.Forward10) {
-                                seekToMs = (posMs + 10_000L).coerceAtMost(durMs.coerceAtLeast(0L))
-                            }
-                        ),
-                        rightIcon = Icons.Default.List,
-                        rightContentDescription = "观看剧集",
-                        rightTint = c.accent,
-                        onRightClick = onOpenEpisodes
-                    )
                 }
+            }
+
+            if (showSpeedPicker) {
+                SoftLightOptionOverlay(
+                    title = "选择播放倍速",
+                    options = HG_FEED_SPEED_OPTIONS.map { sp -> "${sp}x" to (sp == speed) },
+                    onSelect = { idx ->
+                        speed = HG_FEED_SPEED_OPTIONS[idx]
+                        showSpeedPicker = false
+                    },
+                    onDismiss = { showSpeedPicker = false }
+                )
             }
         }
 
-        if (showSpeedPicker) {
-            SoftLightOptionOverlay(
-                title = "选择播放倍速",
-                options = HG_FEED_SPEED_OPTIONS.map { sp -> "${sp}x" to (sp == speed) },
-                onSelect = { idx ->
-                    speed = HG_FEED_SPEED_OPTIONS[idx]
-                    showSpeedPicker = false
-                },
-                onDismiss = { showSpeedPicker = false }
-            )
+        if (showComments) {
+            CompositionLocalProvider(LocalHazeState provides mediaHaze) {
+                CommentsSheet(
+                    title = "短剧评论",
+                    imageSrc = "hg",
+                    loadInitial = { repo.hgComments(series.id, firstEpId, "") },
+                    loadMore = { prev -> repo.hgComments(series.id, firstEpId, prev.cursor) },
+                    onDismiss = { showComments = false },
+                    overlayPanel = playbackCommentsPanel(sidePanel = tabletLayout, topClearance = DesktopHeaderHeight)
+                )
+            }
         }
-    }
-
-    if (showComments) {
-        CommentsSheet(
-            title = "短剧评论",
-            imageSrc = "hg",
-            loadInitial = { repo.hgComments(series.id, firstEpId, "") },
-            loadMore = { prev -> repo.hgComments(series.id, firstEpId, prev.cursor) },
-            onDismiss = { showComments = false }
-        )
     }
 }
 

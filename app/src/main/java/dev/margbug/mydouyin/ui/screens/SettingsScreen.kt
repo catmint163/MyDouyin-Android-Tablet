@@ -15,48 +15,34 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
-import dev.margbug.mydouyin.core.AppLauncher
 import dev.margbug.mydouyin.core.CoreManager
 import dev.margbug.mydouyin.core.CoreState
 import dev.margbug.mydouyin.data.AppSettings
-import dev.margbug.mydouyin.data.CoreRepository
+import dev.margbug.mydouyin.data.DEFAULT_INTERFACE_SCALE
+import dev.margbug.mydouyin.data.INTERFACE_SCALE_RANGE
 import dev.margbug.mydouyin.data.SettingsStore
 import dev.margbug.mydouyin.data.ThemeMode
-import dev.margbug.mydouyin.data.model.BiliAccount
-import dev.margbug.mydouyin.data.model.DyUser
 import dev.margbug.mydouyin.ui.cupertino.CupertinoGroupedSection
 import dev.margbug.mydouyin.ui.cupertino.CupertinoListRow
 import dev.margbug.mydouyin.ui.cupertino.CupertinoSwitch
 import dev.margbug.mydouyin.ui.cupertino.LiquidGlassSegmentedControl
 import dev.margbug.mydouyin.ui.theme.LocalCupertinoColors
-import kotlinx.coroutines.launch
 
 @Composable
 fun SettingsScreen(
-    repo: CoreRepository,
     settingsStore: SettingsStore,
-    settings: AppSettings,
-    onOpenDouyinLogin: () -> Unit
+    settings: AppSettings
 ) {
     val c = LocalCupertinoColors.current
+    val tabletLayout = LocalTabletLayout.current
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     val coreState by CoreManager.state.collectAsState()
-
-    var dyLoggedIn by remember { mutableStateOf(false) }
-    var dyUser by remember { mutableStateOf<DyUser?>(null) }
-    var biliLoggedIn by remember { mutableStateOf(false) }
-    var biliAcc by remember { mutableStateOf<BiliAccount?>(null) }
-    var showBiliQr by remember { mutableStateOf(false) }
-
-    val dyAppInstalled = remember { AppLauncher.findInstalledDouyinPackage(context) != null }
-    val biliAppInstalled = remember { AppLauncher.findInstalledBiliPackage(context) != null }
-    val hgAppInstalled = remember { AppLauncher.findInstalledHongguoPackage(context) != null }
 
     var hasNotifPermission by remember {
         mutableStateOf(
@@ -70,21 +56,6 @@ fun SettingsScreen(
         hasNotifPermission = granted
     }
 
-    fun refreshAccounts() {
-        scope.launch {
-            runCatching { repo.dySelf() }.onSuccess {
-                dyLoggedIn = it.loggedIn
-                dyUser = it.user
-            }
-            runCatching { repo.biliAuthStatus() }.onSuccess {
-                biliLoggedIn = it.loggedIn
-                biliAcc = it.account
-            }
-        }
-    }
-
-    LaunchedEffect(Unit) { refreshAccounts() }
-
     Column(
         verticalArrangement = Arrangement.spacedBy(20.dp),
         modifier = Modifier
@@ -94,69 +65,33 @@ fun SettingsScreen(
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 16.dp, vertical = 12.dp)
     ) {
-        Text("我的与设置", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, color = c.label)
+        Text("设置", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, color = c.label)
 
-        CupertinoGroupedSection(
-            header = "账号授权（支持唤起手机已安装 App）",
-            footer = "若手机已安装哔哩哔哩或抖音客户端，点击登录可直接拉起官方客户端完成快捷授权。"
-        ) {
-            CupertinoListRow(
-                title = "抖音账号",
-                subtitle = if (dyLoggedIn) {
-                    "已登录：${dyUser?.name ?: "用户"}"
-                } else if (dyAppInstalled) {
-                    "未登录 · 支持保存二维码并唤起抖音扫一扫"
-                } else {
-                    "未登录（免登录浏览公开内容）"
-                },
-                value = if (dyLoggedIn) "切换" else "登录",
-                icon = Icons.Default.MusicNote,
-                iconBgColor = c.systemRed,
-                showChevron = true,
-                onClick = onOpenDouyinLogin
-            )
-            CupertinoListRow(
-                title = "哔哩哔哩账号",
-                subtitle = if (biliLoggedIn) {
-                    "已登录：${biliAcc?.name ?: ""} (Lv${biliAcc?.level ?: 0})"
-                } else if (biliAppInstalled) {
-                    "未登录 · 检测到 B 站 App，支持一键拉起授权"
-                } else {
-                    "未登录 · 支持扫码登录"
-                },
-                value = if (biliLoggedIn) "退出" else "登录",
-                icon = Icons.Default.Tv,
-                iconBgColor = c.systemBlue,
-                showChevron = !biliLoggedIn,
-                showDivider = hgAppInstalled,
-                onClick = {
-                    if (biliLoggedIn) {
-                        scope.launch {
-                            runCatching { repo.biliLogout() }
-                            refreshAccounts()
-                        }
-                    } else {
-                        showBiliQr = true
-                    }
+        CupertinoGroupedSection(header = "外观") {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(start = 14.dp, end = 6.dp, top = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("界面缩放", color = c.label, style = MaterialTheme.typography.bodyMedium)
+                    Text("${settings.interfaceScale}%", color = c.secondaryLabel, style = MaterialTheme.typography.labelLarge)
                 }
-            )
-            if (hgAppInstalled) {
-                CupertinoListRow(
-                    title = "红果短剧 App",
-                    subtitle = "已检测到本机红果客户端 · 当前内置免登录直连协议",
-                    value = "打开",
-                    icon = Icons.Default.Movie,
-                    iconBgColor = c.systemOrange,
-                    showChevron = true,
-                    showDivider = false,
-                    onClick = { AppLauncher.launchHongguoApp(context) }
-                )
+                IconButton(
+                    enabled = settings.interfaceScale > INTERFACE_SCALE_RANGE.first,
+                    onClick = { settingsStore.update { it.copy(interfaceScale = (it.interfaceScale - 5).coerceIn(INTERFACE_SCALE_RANGE)) } }
+                ) { Icon(Icons.Default.Remove, "缩小界面") }
+                IconButton(
+                    enabled = settings.interfaceScale < INTERFACE_SCALE_RANGE.last,
+                    onClick = { settingsStore.update { it.copy(interfaceScale = (it.interfaceScale + 5).coerceIn(INTERFACE_SCALE_RANGE)) } }
+                ) { Icon(Icons.Default.Add, "放大界面") }
+                TextButton(
+                    onClick = { settingsStore.update { it.copy(interfaceScale = DEFAULT_INTERFACE_SCALE) } },
+                    enabled = settings.interfaceScale != DEFAULT_INTERFACE_SCALE
+                ) { Text("恢复默认") }
             }
-        }
-
-        CupertinoGroupedSection(header = "外观与 OPPO 柔光视效") {
+            HorizontalDivider(thickness = 0.5.dp, color = c.separator, modifier = Modifier.padding(start = 16.dp))
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("界面风格（ColorOS 柔光视效）", style = MaterialTheme.typography.bodyMedium, color = c.label, fontWeight = FontWeight.Medium)
+                Text("主题", style = MaterialTheme.typography.bodyMedium, color = c.label, fontWeight = FontWeight.Medium)
                 LiquidGlassSegmentedControl(
                     items = ThemeMode.entries,
                     selectedIndex = settings.themeMode.ordinal,
@@ -170,15 +105,39 @@ fun SettingsScreen(
             }
             HorizontalDivider(thickness = 0.5.dp, color = c.separator, modifier = Modifier.padding(start = 16.dp))
             CupertinoListRow(
-                title = "OPPO 柔光实时景深模糊",
-                subtitle = "开启实时视频与卡片背景柔光模糊 + 羽化高光边缘",
+                title = "液态玻璃",
+                subtitle = "对浮动控件和评论背景应用实时模糊",
                 icon = Icons.Default.BlurOn,
                 iconBgColor = c.systemIndigo,
-                showDivider = false,
                 trailing = {
                     CupertinoSwitch(
                         checked = settings.liquidGlassEnabled,
                         onCheckedChange = { v -> settingsStore.update { it.copy(liquidGlassEnabled = v) } }
+                    )
+                }
+            )
+            CupertinoListRow(
+                title = "自动隐藏播放控件",
+                subtitle = "开启后单击显示控件、双击暂停。关闭后单击暂停或继续播放。",
+                trailing = {
+                    CupertinoSwitch(
+                        checked = settings.autoHidePlaybackControls,
+                        onCheckedChange = { enabled ->
+                            settingsStore.update { it.copy(autoHidePlaybackControls = enabled) }
+                        }
+                    )
+                }
+            )
+            CupertinoListRow(
+                title = "拉伸视频填满屏幕",
+                subtitle = "开启后铺满播放区域，画面可能变形。关闭后按原比例播放。",
+                showDivider = false,
+                trailing = {
+                    CupertinoSwitch(
+                        checked = settings.stretchVideoToFill,
+                        onCheckedChange = { enabled ->
+                            settingsStore.update { it.copy(stretchVideoToFill = enabled) }
+                        }
                     )
                 }
             )
@@ -339,17 +298,7 @@ fun SettingsScreen(
             )
         }
 
-        Spacer(Modifier.navigationBarsPadding().height(104.dp))
+        Spacer(Modifier.navigationBarsPadding().height(if (tabletLayout) 20.dp else 104.dp))
     }
 
-    if (showBiliQr) {
-        BiliQrLoginDialog(
-            repo = repo,
-            onSuccess = {
-                showBiliQr = false
-                refreshAccounts()
-            },
-            onDismiss = { showBiliQr = false }
-        )
-    }
 }

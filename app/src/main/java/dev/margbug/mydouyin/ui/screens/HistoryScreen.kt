@@ -6,6 +6,10 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.DeleteOutline
@@ -29,6 +33,9 @@ import dev.margbug.mydouyin.ui.cupertino.cupertinoPressScale
 import dev.margbug.mydouyin.ui.state.HistorySessionState
 import dev.margbug.mydouyin.ui.theme.LocalCupertinoColors
 import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 @Composable
 fun HistoryScreen(
@@ -37,6 +44,7 @@ fun HistoryScreen(
     onOpenItem: (HubHistoryItem) -> Unit
 ) {
     val c = LocalCupertinoColors.current
+    val tabletLayout = LocalTabletLayout.current
     val scope = rememberCoroutineScope()
     var showClearConfirm by remember { mutableStateOf(false) }
     var selectedFilter by remember { mutableIntStateOf(0) }
@@ -112,10 +120,44 @@ fun HistoryScreen(
             filteredItems.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Text("该分类下暂无观看记录", color = c.secondaryLabel)
             }
+            tabletLayout -> {
+                val timeline = remember(filteredItems) {
+                    val dateFormat = SimpleDateFormat("yyyy年M月d日", Locale.SIMPLIFIED_CHINESE)
+                    filteredItems.groupBy { entry ->
+                        if (entry.at > 0) dateFormat.format(Date(entry.at)) else "日期未知"
+                    }
+                }
+                LazyVerticalGrid(
+                    columns = GridCells.Adaptive(158.dp),
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                    contentPadding = PaddingValues(bottom = 18.dp)
+                ) {
+                    timeline.forEach { (date, entries) ->
+                        item(key = date, span = { GridItemSpan(maxLineSpan) }) {
+                            Text(date, color = c.label, style = MaterialTheme.typography.titleSmall)
+                        }
+                        items(entries, key = { "${it.src}_${it.id}_${it.at}" }) { entry ->
+                            val (source, platform) = when (entry.src) {
+                                "hongguo" -> "hg" to "红果短剧"
+                                "bili" -> "bili" to "B站"
+                                else -> "dy" to "抖音"
+                            }
+                            val episode = if (entry.ep > 0) " · 第${entry.ep}集" else ""
+                            DesktopMediaCard(
+                                source, entry.cover, entry.title.ifBlank { entry.id },
+                                "$platform$episode · ${formatRelativeDate(entry.at)}",
+                                { onOpenItem(entry) }, ratio = 3f / 4f
+                            )
+                        }
+                    }
+                }
+            }
             else -> LazyColumn(
                 state = state.listState,
                 contentPadding = PaddingValues(
-                    bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 100.dp
+                    bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() +
+                        if (tabletLayout) 20.dp else 100.dp
                 ),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.fillMaxSize()

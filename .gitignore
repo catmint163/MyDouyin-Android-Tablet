@@ -1,5 +1,7 @@
 .gradle/
 build/
+/dist/
+/rust-core/target/
 app/build/
 app/src/main/jniLibs/
 *.apk
@@ -7,6 +9,8 @@ app/src/main/jniLibs/
 *.keystore
 *.jks
 local.properties
+.env
+.env.*
 .idea/
 *.iml
 .DS_Store

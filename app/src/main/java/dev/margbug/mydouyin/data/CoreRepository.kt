@@ -15,6 +15,8 @@ import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.TimeUnit
 
+internal class DouyinSearchLoginRequired : IllegalStateException("抖音要求登录后才能搜索")
+
 class CoreRepository {
     val json = Json {
         ignoreUnknownKeys = true
@@ -95,8 +97,15 @@ class CoreRepository {
     suspend fun dyPicks(tab: Int = 0, reset: Boolean = false): DyVideoListResponse =
         get("/api/dy/picks?tab=$tab&reset=${if (reset) 1 else 0}")
 
-    suspend fun dySearch(q: String, reset: Boolean = false): List<DyVideo> =
-        get<DyVideoListResponse>("/api/dy/search?q=${enc(q)}&reset=${if (reset) 1 else 0}").items
+    suspend fun dySearch(q: String, reset: Boolean = false): List<DyVideo> {
+        try {
+            return get<DyVideoListResponse>("/api/dy/search?q=${enc(q)}&reset=${if (reset) 1 else 0}").items
+        } catch (failure: IllegalStateException) {
+            // The same upstream status is handled by MyDouyin's desktop search.
+            if (failure.message.orEmpty().contains("status 2483")) throw DouyinSearchLoginRequired()
+            throw failure
+        }
+    }
 
     suspend fun dyHot(): List<DyHotItem> = get<DyHotResponse>("/api/dy/hot").items
 
@@ -128,6 +137,9 @@ class CoreRepository {
     )
 
     suspend fun dySelf(): DySelfResponse = get("/api/dy/self")
+
+    suspend fun dyAuthor(authorId: String): DyUser? =
+        get<DySelfResponse>("/api/dy/user?sec_uid=${enc(authorId)}").user
 
     suspend fun dySaveCookies(cookieString: String): DySelfResponse =
         post("/api/dy/cookies", """{"cookieString":${json.encodeToString(cookieString)}}""")
@@ -185,7 +197,7 @@ class CoreRepository {
     suspend fun biliDanmaku(cid: Long, durationMs: Long): List<DanmakuItem> =
         get<DanmakuResponse>("/api/bili/danmaku?cid=$cid&durationMs=$durationMs").items
 
-    suspend fun biliComments(aid: Long, offset: String = "", sort: Int = 0): CommentsResponse =
+    suspend fun biliComments(aid: Long, offset: String = "", sort: Int = 3): CommentsResponse =
         get("/api/bili/comments?aid=$aid&offset=${enc(offset)}&sort=$sort")
 
     suspend fun biliReplies(aid: Long, rpid: Long, page: Int = 1): CommentsResponse =
@@ -202,8 +214,9 @@ class CoreRepository {
         post<Map<String, Boolean>>("/api/bili/auth/logout")
     }
 
-    suspend fun biliInteract(action: String, bvid: String, like: Boolean = true): BiliInteractResponse =
-        post("/api/bili/interact", """{"action":${json.encodeToString(action)},"bvid":${json.encodeToString(bvid)},"like":$like}""")
+    suspend fun biliInteract(action: String, video: BiliVideo, enabled: Boolean = true): BiliInteractResponse =
+        post("/api/bili/interact",
+            """{"action":${json.encodeToString(action)},"bvid":${json.encodeToString(video.bvid)},"aid":${video.aid},"like":$enabled}""")
 
     suspend fun biliLiveRecommend(page: Int = 1): BiliLiveListResponse =
         get("/api/bili/live/recommend?page=$page")

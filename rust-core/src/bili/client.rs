@@ -150,6 +150,7 @@ pub struct BiliRelation {
     pub liked: bool,
     pub coins: i32,
     pub favorited: bool,
+    pub watch_later: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -439,7 +440,9 @@ impl BiliClient {
             .map_err(|e| e.to_string())?;
         let env: Value = resp.json().await.map_err(|e| e.to_string())?;
         let code = env.get("code").and_then(|v| v.as_i64()).unwrap_or(-1);
-        if code == 0 || code == 65006 {
+        let already_liked = code == 65006 && path == "/x/web-interface/archive/like"
+            && form.get("like").is_some_and(|like| like == "1");
+        if code == 0 || already_liked {
             return Ok(env.get("data").cloned().unwrap_or(Value::Null));
         }
         let msg = env.get("message").and_then(|v| v.as_str()).unwrap_or("post failed");
@@ -649,15 +652,20 @@ impl BiliClient {
             .collect();
 
         let rel = if self.logged_in() {
-            self.video_relation(bvid).await
+            let (mut relation, watch_later) = tokio::join!(
+                self.video_relation(bvid, video.aid),
+                self.watch_later_contains(bvid, video.aid)
+            );
+            relation.watch_later = watch_later.ok();
+            relation
         } else {
-            BiliRelation { liked: false, coins: 0, favorited: false }
+            BiliRelation { liked: false, coins: 0, favorited: false, watch_later: None }
         };
 
         Ok((video, pages, season, related, rel))
     }
 
-    pub async fn video_relation(&self, bvid: &str) -> BiliRelation {
+    async fn video_relation(&self, bvid: &str, aid: i64) -> BiliRelation {
         let ref_url = format!("https://www.bilibili.com/video/{}/", bvid);
         let liked = self
             .get_api(BASE_URL, "/x/web-interface/archive/has/like", BTreeMap::from([("bvid".into(), bvid.to_string())]), false, &ref_url)
@@ -673,12 +681,19 @@ impl BiliClient {
             .and_then(|d| d.get("multiply").and_then(|v| v.as_i64()))
             .unwrap_or(0) as i32;
         let favorited = self
-            .get_api(BASE_URL, "/x/v2/fav/video/favoured", BTreeMap::from([("aid".into(), bvid.to_string())]), false, &ref_url)
+            .get_api(BASE_URL, "/x/v2/fav/video/favoured", BTreeMap::from([("aid".into(), if aid > 0 { aid.to_string() } else { bvid.to_string() })]), false, &ref_url)
             .await
             .ok()
             .and_then(|d| d.get("favoured").and_then(|v| v.as_bool()))
             .unwrap_or(false);
-        BiliRelation { liked, coins, favorited }
+        BiliRelation { liked, coins, favorited, watch_later: None }
+    }
+
+    async fn watch_later_contains(&self, bvid: &str, aid: i64) -> Result<bool, String> {
+        let data = self.get_api(BASE_URL, "/x/v2/history/toview", BTreeMap::new(), false, DEFAULT_REFERER).await?;
+        Ok(data.get("list").and_then(Value::as_array).into_iter().flatten().any(|entry| {
+            str_field(entry, "bvid") == bvid || (aid > 0 && flex_i64(entry.get("aid")) == aid)
+        }))
     }
 
     pub async fn play_url(&self, bvid: &str, cid: i64, qn: i32) -> Result<BiliResolvedPlay, String> {
@@ -813,37 +828,19 @@ impl BiliClient {
         Ok(out)
     }
 
-    pub async fn comments(&self, aid: i64, offset: &str, sort_mode: i32) -> Result<(Vec<BiliComment>, String, bool, i64), String> {
-        let pag_str = if offset.trim().is_empty() {
-            r#"{"offset":""}"#.to_string()
-        } else {
-            serde_json::json!({"offset": offset}).to_string()
-        };
+    pub async fn comments(&self, aid: i64, offset: &str, sort_mode: i32) -> Result<(Vec<BiliComment>, String, bool, i64, bool), String> {
+        let pag_str = serde_json::json!({"offset": offset}).to_string();
+        let mode = if sort_mode == 2 { 2 } else { 3 };
         let p = BTreeMap::from([
             ("type".into(), "1".into()),
             ("oid".into(), aid.to_string()),
-            ("mode".into(), sort_mode.to_string()),
+            ("mode".into(), mode.to_string()),
             ("pagination_str".into(), pag_str),
             ("plat".into(), "1".into()),
             ("web_location".into(), "1315875".into()),
         ]);
         let data = self.get_api(BASE_URL, "/x/v2/reply/wbi/main", p, true, DEFAULT_REFERER).await?;
-        let total = flex_i64(data.pointer("/cursor/all_count"));
-        let is_end = data.pointer("/cursor/is_end").and_then(|v| v.as_bool()).unwrap_or(true);
-        let next_offset = str_at(&data, "/cursor/pagination_reply/next_offset");
-        let mut items = Vec::new();
-        if let Some(tops) = data.get("top_replies").and_then(|v| v.as_array()) {
-            for r in tops {
-                items.push(parse_comment(r, true));
-            }
-        }
-        if let Some(replies) = data.get("replies").and_then(|v| v.as_array()) {
-            for r in replies {
-                items.push(parse_comment(r, false));
-            }
-        }
-        let has_more = !is_end && !next_offset.is_empty();
-        Ok((items, next_offset, has_more, total))
+        Ok(parse_comments_page(&data, offset, self.logged_in()))
     }
 
     pub async fn replies(&self, aid: i64, rpid: i64, page: i32) -> Result<(Vec<BiliComment>, bool, i64), String> {
@@ -865,7 +862,7 @@ impl BiliClient {
             .into_iter()
             .map(|r| parse_comment(&r, false))
             .collect();
-        let has_more = ((page as i64) * size) < total && !items.is_empty();
+        let has_more = (i64::from(page.max(1)) * size) < total && !items.is_empty();
         Ok((items, has_more, total))
     }
 
@@ -965,13 +962,19 @@ impl BiliClient {
         let _ = std::fs::remove_file(self.profile_dir.join("bilibili-session.json"));
     }
 
-    pub async fn interact(&self, action: &str, bvid: &str, like: bool) -> Result<BiliRelation, String> {
+    pub async fn interact(&self, action: &str, bvid: &str, aid: i64, on: bool) -> Result<BiliRelation, String> {
+        if !self.logged_in() {
+            return Err("请先登录 B 站账号".to_string());
+        }
+        if bvid.is_empty() {
+            return Err("缺少视频编号".to_string());
+        }
         let ref_url = format!("https://www.bilibili.com/video/{}/", bvid);
         match action {
             "like" => {
                 let form = BTreeMap::from([
                     ("bvid".into(), bvid.to_string()),
-                    ("like".into(), if like { "1" } else { "2" }.into()),
+                    ("like".into(), if on { "1" } else { "2" }.into()),
                 ]);
                 self.post_api("/x/web-interface/archive/like", form, &ref_url).await?;
             }
@@ -979,7 +982,7 @@ impl BiliClient {
                 let form = BTreeMap::from([
                     ("bvid".into(), bvid.to_string()),
                     ("multiply".into(), "1".into()),
-                    ("select_like".into(), "1".into()),
+                    ("select_like".into(), "0".into()),
                 ]);
                 self.post_api("/x/web-interface/coin/add", form, &ref_url).await?;
             }
@@ -987,9 +990,69 @@ impl BiliClient {
                 let form = BTreeMap::from([("bvid".into(), bvid.to_string())]);
                 self.post_api("/x/web-interface/archive/like/triple", form, &ref_url).await?;
             }
+            "favorite" => self.set_favorite(aid, on, &ref_url).await?,
+            "watch_later" => {
+                if on {
+                    let form = BTreeMap::from([("bvid".into(), bvid.to_string())]);
+                    self.post_api("/x/v2/history/toview/add", form, &ref_url).await?;
+                } else {
+                    if aid <= 0 {
+                        return Err("缺少视频编号".to_string());
+                    }
+                    let form = BTreeMap::from([("aid".into(), aid.to_string())]);
+                    self.post_api("/x/v2/history/toview/del", form, &ref_url).await?;
+                }
+            }
             _ => return Err("unsupported action".to_string()),
         }
-        Ok(self.video_relation(bvid).await)
+        let mut relation = self.video_relation(bvid, aid).await;
+        match action {
+            "like" => relation.liked = on,
+            "favorite" => relation.favorited = on,
+            "watch_later" => relation.watch_later = Some(on),
+            _ => {}
+        }
+        Ok(relation)
+    }
+
+    async fn set_favorite(&self, aid: i64, on: bool, referer: &str) -> Result<(), String> {
+        if aid <= 0 {
+            return Err("缺少视频编号".to_string());
+        }
+        let mut mid = self.current_account().mid;
+        if mid <= 0 {
+            let data = self.get_api(BASE_URL, "/x/web-interface/nav", BTreeMap::new(), false, referer).await?;
+            mid = flex_i64(data.get("mid"));
+        }
+        if mid <= 0 {
+            return Err("请重新登录 B 站账号".to_string());
+        }
+        let params = BTreeMap::from([
+            ("up_mid".into(), mid.to_string()),
+            ("type".into(), "2".into()),
+            ("rid".into(), aid.to_string()),
+        ]);
+        let data = self.get_api(BASE_URL, "/x/v3/fav/folder/created/list-all", params, false, referer).await?;
+        let folders = data.get("list").and_then(Value::as_array).ok_or("没有可用的 B 站收藏夹")?;
+        let ids: Vec<i64> = folders.iter()
+            .filter(|folder| on || flex_i64(folder.get("fav_state")) == 1)
+            .map(|folder| flex_i64(folder.get("id")))
+            .filter(|id| *id > 0)
+            .collect();
+        let (add, remove) = if on {
+            (ids.first().ok_or("没有可用的 B 站收藏夹")?.to_string(), String::new())
+        } else {
+            if ids.is_empty() { return Ok(()); }
+            (String::new(), ids.iter().map(ToString::to_string).collect::<Vec<_>>().join(","))
+        };
+        let form = BTreeMap::from([
+            ("rid".into(), aid.to_string()),
+            ("type".into(), "2".into()),
+            ("add_media_ids".into(), add),
+            ("del_media_ids".into(), remove),
+        ]);
+        self.post_api("/x/v3/fav/resource/deal", form, referer).await?;
+        Ok(())
     }
 
     pub async fn live_recommend(&self, page: i32) -> Result<(Vec<BiliLiveRoom>, bool), String> {
@@ -1251,6 +1314,74 @@ fn parse_raw_video(it: &Value) -> Option<BiliVideo> {
         tname: str_field(it, "tname"),
         rcmd_reason: str_at(it, "/rcmd_reason/content"),
     })
+}
+
+fn parse_comments_page(data: &Value, offset: &str, signed_in: bool) -> (Vec<BiliComment>, String, bool, i64, bool) {
+    let total = flex_i64(data.pointer("/cursor/all_count"));
+    let next_offset = str_at(data, "/cursor/pagination_reply/next_offset");
+    let is_end = data.pointer("/cursor/is_end").is_some_and(|end| {
+        end.as_bool().unwrap_or_else(|| flex_i64(Some(end)) == 1)
+    });
+    let has_more = !is_end && !next_offset.is_empty() && next_offset != offset;
+    let mut seen = HashSet::new();
+    let mut items = Vec::new();
+    let mut add = |row: &Value, pinned| {
+        let comment = parse_comment(row, pinned);
+        if comment.rpid > 0 && seen.insert(comment.rpid) {
+            items.push(comment);
+        }
+    };
+    if offset.is_empty() {
+        for row in data.get("top_replies").and_then(Value::as_array).into_iter().flatten() {
+            add(row, true);
+        }
+        for path in ["/top/upper", "/top/admin", "/top/vote"] {
+            if let Some(row) = data.pointer(path) {
+                add(row, true);
+            }
+        }
+    }
+    for row in data.get("replies").and_then(Value::as_array).into_iter().flatten() {
+        add(row, false);
+    }
+    let represented = items.iter().map(|comment| 1 + comment.replies.max(0)).sum::<i64>();
+    let guest_limited = !signed_in && offset.is_empty() && !has_more && total > represented;
+    (items, next_offset, has_more, total, guest_limited)
+}
+
+#[cfg(test)]
+mod comment_pagination_tests {
+    use super::parse_comments_page;
+    use serde_json::json;
+
+    #[test]
+    fn preserves_a_new_cursor_and_deduplicates_pinned_comments() {
+        let payload = json!({
+            "cursor": {"all_count": 25, "pagination_reply": {"next_offset": "{\"type\":3}"}},
+            "top_replies": [{"rpid": 7}],
+            "replies": [{"rpid": 7}, {"rpid": 8}]
+        });
+        let (comments, cursor, more, total, limited) = parse_comments_page(&payload, "", false);
+        assert_eq!(comments.iter().map(|reply| reply.rpid).collect::<Vec<_>>(), [7, 8]);
+        assert!(comments[0].pinned);
+        assert_eq!(cursor, "{\"type\":3}");
+        assert!(more && !limited);
+        assert_eq!(total, 25);
+
+        let (comments, _, more, _, _) = parse_comments_page(&payload, &cursor, true);
+        assert!(comments.iter().all(|reply| !reply.pinned));
+        assert!(!more);
+    }
+
+    #[test]
+    fn nested_replies_do_not_imply_the_guest_feed_is_truncated() {
+        let payload = json!({
+            "cursor": {"all_count": 25, "is_end": true},
+            "replies": [{"rpid": 8, "rcount": 24}]
+        });
+        let (_, _, more, _, limited) = parse_comments_page(&payload, "", false);
+        assert!(!more && !limited);
+    }
 }
 
 fn parse_comment(r: &Value, pinned: bool) -> BiliComment {

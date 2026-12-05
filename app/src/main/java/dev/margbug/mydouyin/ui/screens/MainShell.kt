@@ -1,37 +1,33 @@
 package dev.margbug.mydouyin.ui.screens
 
 import android.app.Activity
+import android.content.res.Configuration
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.TrendingUp
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.KeyboardArrowUp
-import androidx.compose.material.icons.filled.Person
-import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Explore
+import androidx.compose.material.icons.filled.LiveTv
+import androidx.compose.material.icons.filled.PlayCircle
+import androidx.compose.material.icons.filled.TrackChanges
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.LocalFireDepartment
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 import dev.chrisbanes.haze.HazeState
@@ -39,36 +35,39 @@ import dev.chrisbanes.haze.hazeSource
 import dev.margbug.mydouyin.core.CoreManager
 import dev.margbug.mydouyin.core.CoreState
 import dev.margbug.mydouyin.data.CoreRepository
+import dev.margbug.mydouyin.data.PlatformCard
+import dev.margbug.mydouyin.data.PlatformCore
 import dev.margbug.mydouyin.data.SettingsStore
 import dev.margbug.mydouyin.data.model.DyVideo
+import dev.margbug.mydouyin.ui.components.LocalAutoHidePlaybackControls
+import dev.margbug.mydouyin.ui.components.LocalStretchVideoToFill
+import dev.margbug.mydouyin.ui.components.LocalFeedPlaybackControls
+import dev.margbug.mydouyin.ui.components.PlaybackControlsVisibility
+import dev.margbug.mydouyin.ui.components.observePlaybackControls
 import dev.margbug.mydouyin.ui.cupertino.CupertinoTabItem
-import dev.margbug.mydouyin.ui.cupertino.FloatingLiquidGlassBottomBar
-import dev.margbug.mydouyin.ui.cupertino.LiquidGlassSegmentedControl
 import dev.margbug.mydouyin.ui.cupertino.LocalHazeState
 import dev.margbug.mydouyin.ui.cupertino.LocalLiquidGlassEnabled
 import dev.margbug.mydouyin.ui.cupertino.LocalOnDarkMedia
-import dev.margbug.mydouyin.ui.cupertino.SoftLightSurface
-import dev.margbug.mydouyin.ui.cupertino.cupertinoPressScale
 import dev.margbug.mydouyin.ui.state.AppSessionState
+import dev.margbug.mydouyin.ui.state.BiliSubTab
 import dev.margbug.mydouyin.ui.state.DouyinSubTab
 import dev.margbug.mydouyin.ui.state.HgTab
 import dev.margbug.mydouyin.ui.theme.AppMode
 import dev.margbug.mydouyin.ui.theme.LocalCupertinoColors
 import dev.margbug.mydouyin.ui.theme.MyDouyinTheme
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
-private enum class RootTab(val title: String) {
-    HOME("首页"),
-    SEARCH("搜索"),
-    HISTORY("历史"),
-    MINE("我的")
-}
+private enum class RootTab { HOME, SEARCH, HISTORY, MINE }
 
 private sealed interface OverlayRoute {
     data object None : OverlayRoute
     data object DouyinLogin : OverlayRoute
+    data class Account(val mode: AppMode, val account: SourceAccount) : OverlayRoute
+    data class DouyinAuthor(val video: DyVideo, val followRequested: Boolean) : OverlayRoute
     data class HongguoPlayer(val seriesId: String, val episodeIndex: Int) : OverlayRoute
     data class BiliPlayer(val bvid: String, val cid: Long) : OverlayRoute
+    data class PlatformPlayer(val card: PlatformCard, val returnTo: OverlayRoute = None) : OverlayRoute
 }
 
 @Composable
@@ -83,18 +82,49 @@ fun MainShell(
     var activeMode by remember { mutableStateOf(AppMode.DOUYIN) }
     var rootTab by remember { mutableStateOf(RootTab.HOME) }
     var overlay by remember { mutableStateOf<OverlayRoute>(OverlayRoute.None) }
+    val context = LocalContext.current
+    var account by remember(activeMode) { mutableStateOf<SourceAccount?>(null) }
+    var accountRevision by remember { mutableIntStateOf(0) }
+    var loginMode by remember { mutableStateOf<AppMode?>(null) }
+    var managingSubscriptions by remember { mutableStateOf(false) }
+    var subscriptionsRevision by remember { mutableIntStateOf(0) }
 
-    var showSubTabBar by remember { mutableStateOf(true) }
+    LaunchedEffect(activeMode, accountRevision, coreState) {
+        if (coreState !is CoreState.Ready) return@LaunchedEffect
+        account = try {
+            loadSourceAccount(activeMode, context, repo)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        }
+    }
+    var feedControls by remember { mutableStateOf<PlaybackControlsVisibility?>(null) }
+    val registerFeedControls: (PlaybackControlsVisibility, Boolean) -> Unit = remember {
+        { controls, active ->
+            if (active) feedControls = controls
+            else if (feedControls === controls) feedControls = null
+        }
+    }
+
     var hasInnerFullScreenOverlay by remember { mutableStateOf(false) }
+    var searchFocusRequest by remember { mutableIntStateOf(0) }
+    var searchSubmitRequest by remember { mutableIntStateOf(0) }
 
     var dyRefreshSignal by remember { mutableIntStateOf(0) }
     var hgRefreshSignal by remember { mutableIntStateOf(0) }
     var biliRefreshSignal by remember { mutableIntStateOf(0) }
 
     val hazeState = remember { HazeState() }
-    val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
-
+    val focus = LocalFocusManager.current
+    val configuration = LocalConfiguration.current
+    val density = LocalDensity.current
+    val interfaceDensity = remember(density, settings.interfaceScale) {
+        Density(density.density * settings.interfaceScale / 100f, density.fontScale)
+    }
+    val tabletLayout = configuration.screenWidthDp >= 800 &&
+        configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
     fun openDouyinVideoInFeed(v: DyVideo) {
         val current = sessionState.douyin.feedVideos
         sessionState.douyin.feedVideos = listOf(v) + current.filterNot { it.id == v.id }
@@ -106,9 +136,50 @@ fun MainShell(
         rootTab = RootTab.HOME
     }
 
+    val desktopTabs = buildList {
+        add(Triple(CupertinoTabItem("引力场", Icons.Default.TrackChanges), rootTab == RootTab.SEARCH, { rootTab = RootTab.SEARCH }))
+        add(Triple(CupertinoTabItem("历史", Icons.Default.History), rootTab == RootTab.HISTORY, { rootTab = RootTab.HISTORY }))
+        when (activeMode) {
+            AppMode.DOUYIN -> {
+                val icons = listOf(Icons.Default.Explore, Icons.Default.AutoAwesome, Icons.Default.LiveTv)
+                val entries = listOf(DouyinSubTab.PICKS, DouyinSubTab.RECOMMEND, DouyinSubTab.LIVE)
+                entries.forEachIndexed { index, tab ->
+                    add(Triple(CupertinoTabItem(tab.label, icons[index]), rootTab == RootTab.HOME && sessionState.douyin.activeTab == tab, {
+                        if (rootTab == RootTab.HOME && sessionState.douyin.activeTab == tab) dyRefreshSignal++
+                        sessionState.douyin.activeTab = tab
+                        rootTab = RootTab.HOME
+                    }))
+                }
+            }
+            AppMode.HONGGUO -> HgTab.entries.forEach { tab ->
+                add(Triple(CupertinoTabItem(tab.label, Icons.Default.PlayCircle), rootTab == RootTab.HOME && sessionState.hongguo.activeTab == tab, {
+                    if (rootTab == RootTab.HOME && sessionState.hongguo.activeTab == tab) hgRefreshSignal++
+                    sessionState.hongguo.activeTab = tab
+                    rootTab = RootTab.HOME
+                }))
+            }
+            AppMode.BILI -> BiliSubTab.entries.forEach { tab ->
+                val icon = when (tab) {
+                    BiliSubTab.RECOMMEND -> Icons.Default.Explore
+                    BiliSubTab.REGION -> Icons.Default.GridView
+                    BiliSubTab.POPULAR -> Icons.Default.LocalFireDepartment
+                    BiliSubTab.RANK -> Icons.AutoMirrored.Filled.TrendingUp
+                    BiliSubTab.LIVE -> Icons.Default.LiveTv
+                }
+                add(Triple(CupertinoTabItem(tab.label, icon), rootTab == RootTab.HOME && sessionState.bili.activeTab == tab, {
+                    if (rootTab == RootTab.HOME && sessionState.bili.activeTab == tab) biliRefreshSignal++
+                    sessionState.bili.activeTab = tab
+                    rootTab = RootTab.HOME
+                }))
+            }
+            else -> add(Triple(CupertinoTabItem("首页", Icons.Default.Home), rootTab == RootTab.HOME, { rootTab = RootTab.HOME }))
+        }
+        add(Triple(CupertinoTabItem("设置", Icons.Default.Settings), rootTab == RootTab.MINE, { rootTab = RootTab.MINE }))
+    }
+
     BackHandler(enabled = overlay != OverlayRoute.None || rootTab != RootTab.HOME) {
         if (overlay != OverlayRoute.None) {
-            overlay = OverlayRoute.None
+            overlay = (overlay as? OverlayRoute.PlatformPlayer)?.returnTo ?: OverlayRoute.None
         } else {
             rootTab = RootTab.HOME
         }
@@ -142,7 +213,15 @@ fun MainShell(
         CompositionLocalProvider(
             LocalHazeState provides hazeState,
             LocalLiquidGlassEnabled provides settings.liquidGlassEnabled,
-            LocalOnDarkMedia provides isDarkMediaBackdrop
+            LocalOnDarkMedia provides isDarkMediaBackdrop,
+            LocalAutoHidePlaybackControls provides settings.autoHidePlaybackControls,
+            LocalStretchVideoToFill provides settings.stretchVideoToFill,
+            LocalFeedPlaybackControls provides registerFeedControls,
+            LocalOpenDouyinAuthor provides { video, followRequested ->
+                overlay = OverlayRoute.DouyinAuthor(video, followRequested)
+            },
+            LocalTabletLayout provides tabletLayout,
+            LocalDensity provides interfaceDensity
         ) {
             Surface(
                 color = c.background,
@@ -169,7 +248,39 @@ fun MainShell(
                         when (val ov = overlay) {
                             OverlayRoute.DouyinLogin -> DouyinLoginScreen(
                                 repo = repo,
-                                onLoginSuccess = { overlay = OverlayRoute.None },
+                                onLoginSuccess = {
+                                    overlay = OverlayRoute.None
+                                    accountRevision++
+                                    if (rootTab == RootTab.SEARCH && activeMode == AppMode.DOUYIN &&
+                                        sessionState.search.query.isNotBlank()
+                                    ) {
+                                        searchSubmitRequest++
+                                    }
+                                },
+                                onBack = { overlay = OverlayRoute.None }
+                            )
+                            is OverlayRoute.Account -> SourceAccountHome(
+                                mode = ov.mode,
+                                account = ov.account,
+                                onOpen = { overlay = OverlayRoute.PlatformPlayer(it, ov) },
+                                onBack = { overlay = OverlayRoute.None },
+                                onSwitchAccount = if (ov.mode == AppMode.DOUYIN) {
+                                    { overlay = OverlayRoute.DouyinLogin }
+                                } else null,
+                                onLogout = when (ov.mode) {
+                                    AppMode.DOUYIN, AppMode.TVBOX -> null
+                                    else -> ({
+                                        if (ov.mode == AppMode.BILI) repo.biliLogout()
+                                        else PlatformCore.get(context).logout(ov.mode.sourceId)
+                                        account = null
+                                        accountRevision++
+                                    })
+                                }
+                            )
+                            is OverlayRoute.DouyinAuthor -> DouyinAuthorScreen(
+                                repo = repo,
+                                video = ov.video,
+                                followRequested = ov.followRequested,
                                 onBack = { overlay = OverlayRoute.None }
                             )
                             is OverlayRoute.HongguoPlayer -> HongguoPlayerScreen(
@@ -179,25 +290,44 @@ fun MainShell(
                                 initialEpisodeIndex = ov.episodeIndex,
                                 onBack = { overlay = OverlayRoute.None }
                             )
-                            is OverlayRoute.BiliPlayer -> BiliPlayerScreen(
-                                repo = repo,
-                                settings = settings,
-                                initialBvid = ov.bvid,
-                                initialCid = ov.cid,
-                                onOpenVideo = { bvid, cid -> overlay = OverlayRoute.BiliPlayer(bvid, cid) },
-                                onPreferredQnChanged = { qn ->
-                                    settingsStore.update { it.copy(biliPreferredQn = qn) }
-                                },
-                                onBack = { overlay = OverlayRoute.None }
-                            )
+                            is OverlayRoute.BiliPlayer -> key(ov.bvid, ov.cid) {
+                                BiliPlayerScreen(
+                                    repo = repo,
+                                    settings = settings,
+                                    initialBvid = ov.bvid,
+                                    initialCid = ov.cid,
+                                    onOpenVideo = { bvid, cid -> overlay = OverlayRoute.BiliPlayer(bvid, cid) },
+                                    onPreferredQnChanged = { qn ->
+                                        settingsStore.update { it.copy(biliPreferredQn = qn) }
+                                    },
+                                    onBack = { overlay = OverlayRoute.None }
+                                )
+                            }
+                            is OverlayRoute.PlatformPlayer -> PlatformVideoPlayer(ov.card, onBack = { overlay = ov.returnTo })
                             OverlayRoute.None -> {
-                                Box(modifier = Modifier.fillMaxSize()) {
-                                    // Full-bleed edge-to-edge backdrop captured by Haze for OPPO Soft Light refraction
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxSize()
-                                            .hazeSource(state = hazeState)
-                                    ) {
+                                val showTabletChrome = tabletLayout && !hasInnerFullScreenOverlay
+                                val playingFeed = rootTab == RootTab.HOME && fullBleedDarkFeed
+                                val tabletInsets = if (showTabletChrome && !playingFeed) {
+                                    Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+                                } else {
+                                    Modifier
+                                }
+                                Box(Modifier.fillMaxSize().then(tabletInsets)) {
+                                    val activeControls = feedControls.takeIf { playingFeed }
+                                    val showNavigation = !settings.autoHidePlaybackControls || activeControls?.visible != false
+                                    val navigationInput = activeControls?.let { Modifier.observePlaybackControls(it) } ?: Modifier
+                                    val contentInsets = when {
+                                        playingFeed -> Modifier
+                                        showTabletChrome -> Modifier.statusBarsPadding().navigationBarsPadding().padding(
+                                            start = TabletRailGutter,
+                                            top = DesktopHeaderHeight,
+                                            end = 16.dp,
+                                            bottom = 16.dp
+                                        )
+                                        !hasInnerFullScreenOverlay -> Modifier.statusBarsPadding().padding(top = DesktopHeaderHeight + 45.dp)
+                                        else -> Modifier
+                                    }
+                                    Box(Modifier.fillMaxSize().hazeSource(state = hazeState).then(contentInsets)) {
                                         when (rootTab) {
                                             RootTab.HOME -> {
                                                 when (activeMode) {
@@ -207,7 +337,7 @@ fun MainShell(
                                                         state = sessionState.douyin,
                                                         refreshSignal = dyRefreshSignal,
                                                         isScreenActive = (rootTab == RootTab.HOME && activeMode == AppMode.DOUYIN && overlay == OverlayRoute.None),
-                                                        showSubTabs = showSubTabBar,
+                                                        showSubTabs = false,
                                                         onFullScreenOverlayChange = { inner ->
                                                             hasInnerFullScreenOverlay = inner
                                                         }
@@ -218,7 +348,7 @@ fun MainShell(
                                                         state = sessionState.hongguo,
                                                         refreshSignal = hgRefreshSignal,
                                                         isScreenActive = (rootTab == RootTab.HOME && activeMode == AppMode.HONGGUO && overlay == OverlayRoute.None),
-                                                        showSubTabs = showSubTabBar,
+                                                        showSubTabs = false,
                                                         onFullScreenOverlayChange = { inner ->
                                                             hasInnerFullScreenOverlay = inner
                                                         },
@@ -230,7 +360,7 @@ fun MainShell(
                                                         repo = repo,
                                                         state = sessionState.bili,
                                                         refreshSignal = biliRefreshSignal,
-                                                        showSubTabs = showSubTabBar,
+                                                        showSubTabs = false,
                                                         onFullScreenOverlayChange = { inner ->
                                                             hasInnerFullScreenOverlay = inner
                                                         },
@@ -238,12 +368,26 @@ fun MainShell(
                                                             overlay = OverlayRoute.BiliPlayer(bvid, cid)
                                                         }
                                                     )
+                                                    else -> key(accountRevision, subscriptionsRevision) {
+                                                        PlatformBrowse(
+                                                            mode = activeMode,
+                                                            onOpen = { overlay = OverlayRoute.PlatformPlayer(it) },
+                                                            onSearch = { rootTab = RootTab.SEARCH }
+                                                        )
+                                                    }
                                                 }
                                             }
                                             RootTab.SEARCH -> SearchScreen(
+                                                mode = activeMode,
                                                 repo = repo,
                                                 state = sessionState.search,
+                                                focusRequest = searchFocusRequest,
+                                                onSearchFocused = { searchFocusRequest = 0 },
+                                                submitRequest = searchSubmitRequest,
+                                                onSearchSubmitted = { searchSubmitRequest = 0 },
                                                 onOpenDouyinVideo = ::openDouyinVideoInFeed,
+                                                onOpenPlatformVideo = { overlay = OverlayRoute.PlatformPlayer(it) },
+                                                onDouyinLogin = { overlay = OverlayRoute.DouyinLogin },
                                                 onOpenHongguoSeries = { sid, ep ->
                                                     activeMode = AppMode.HONGGUO
                                                     overlay = OverlayRoute.HongguoPlayer(sid, ep)
@@ -282,100 +426,63 @@ fun MainShell(
                                                 }
                                             )
                                             RootTab.MINE -> SettingsScreen(
-                                                repo = repo,
                                                 settingsStore = settingsStore,
-                                                settings = settings,
-                                                onOpenDouyinLogin = { overlay = OverlayRoute.DouyinLogin }
+                                                settings = settings
                                             )
                                         }
                                     }
 
-                                    // Floating Soft-Light Top Mode Bar + Hide/Show Sub-Tab Toggle
-                                    AnimatedVisibility(
-                                        visible = rootTab == RootTab.HOME && !hasInnerFullScreenOverlay,
-                                        enter = fadeIn() + slideInVertically { -it },
-                                        exit = fadeOut() + slideOutVertically { -it },
-                                        modifier = Modifier
-                                            .align(Alignment.TopCenter)
-                                            .fillMaxWidth()
-                                    ) {
-                                        val arrowRotation by animateFloatAsState(
-                                            targetValue = if (showSubTabBar) 0f else 180f,
-                                            animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium),
-                                            label = "subTabToggleRot"
-                                        )
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .statusBarsPadding()
-                                                .padding(top = 8.dp, start = 14.dp, end = 14.dp)
-                                        ) {
-                                            LiquidGlassSegmentedControl(
-                                                items = AppMode.entries,
-                                                selectedIndex = activeMode.ordinal,
-                                                labelOf = { it.label },
-                                                accentOf = { it.accent },
-                                                onSelect = { activeMode = AppMode.entries[it] },
-                                                modifier = Modifier.weight(1f)
-                                            )
-                                            SoftLightSurface(
-                                                shape = CircleShape,
-                                                blurRadius = 28.dp,
-                                                elevation = 10.dp,
-                                                modifier = Modifier
-                                                    .size(40.dp)
-                                                    .cupertinoPressScale(0.92f)
-                                                    .clickable(
-                                                        interactionSource = remember { MutableInteractionSource() },
-                                                        indication = null
-                                                    ) {
-                                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                        showSubTabBar = !showSubTabBar
+                                    if (!hasInnerFullScreenOverlay) {
+                                        Column(Modifier.align(Alignment.TopCenter).fillMaxWidth().statusBarsPadding()) {
+                                            DesktopHeader(
+                                                mode = activeMode,
+                                                query = sessionState.search.query,
+                                                onQueryChanged = { sessionState.search.query = it },
+                                                onModeSelected = {
+                                                    if (it != activeMode) {
+                                                        sessionState.search.query = ""
+                                                        activeMode = it
                                                     }
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Default.KeyboardArrowUp,
-                                                    contentDescription = if (showSubTabBar) "隐藏子栏" else "展开子栏",
-                                                    tint = if (c.isDark || isDarkMediaBackdrop) Color.White else Color(0xFF1C1C1E),
-                                                    modifier = Modifier
-                                                        .size(22.dp)
-                                                        .align(Alignment.Center)
-                                                        .graphicsLayer { rotationZ = arrowRotation }
+                                                    rootTab = RootTab.HOME
+                                                },
+                                                onSearch = {
+                                                    focus.clearFocus()
+                                                    if (!tabletLayout) searchFocusRequest++
+                                                    else if (sessionState.search.query.isNotBlank()) searchSubmitRequest++
+                                                    rootTab = RootTab.SEARCH
+                                                },
+                                                account = account,
+                                                onAccount = {
+                                                    val signedIn = account
+                                                    when {
+                                                        activeMode == AppMode.TVBOX -> managingSubscriptions = true
+                                                        signedIn != null -> overlay = OverlayRoute.Account(activeMode, signedIn)
+                                                        activeMode == AppMode.DOUYIN -> overlay = OverlayRoute.DouyinLogin
+                                                        else -> loginMode = activeMode
+                                                    }
+                                                },
+                                                compact = !tabletLayout
+                                            )
+                                            if (!tabletLayout && showNavigation) {
+                                                CompactNavigation(
+                                                    tabs = desktopTabs.map { it.first },
+                                                    selectedIndex = desktopTabs.indexOfFirst { it.second },
+                                                    onSelect = { desktopTabs[it].third() },
+                                                    modifier = Modifier.align(Alignment.CenterHorizontally)
+                                                        .padding(horizontal = 8.dp).then(navigationInput)
                                                 )
                                             }
                                         }
                                     }
-
-                                    // Floating Soft-Light Bottom Capsule Bar (tap/drag; re-tapping 首页 refreshes active home feed)
-                                    AnimatedVisibility(
-                                        visible = !hasInnerFullScreenOverlay,
-                                        enter = fadeIn() + slideInVertically { it },
-                                        exit = fadeOut() + slideOutVertically { it },
-                                        modifier = Modifier
-                                            .align(Alignment.BottomCenter)
-                                            .fillMaxWidth()
-                                    ) {
-                                        FloatingLiquidGlassBottomBar(
-                                            tabs = listOf(
-                                                CupertinoTabItem("首页", Icons.Default.Home),
-                                                CupertinoTabItem("搜索", Icons.Default.Search),
-                                                CupertinoTabItem("历史", Icons.Default.History),
-                                                CupertinoTabItem("我的", Icons.Default.Person)
-                                            ),
-                                            selectedIndex = rootTab.ordinal,
-                                            onSelect = { idx -> rootTab = RootTab.entries[idx] },
-                                            onReselect = { idx ->
-                                                if (RootTab.entries[idx] == RootTab.HOME) {
-                                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                    when (activeMode) {
-                                                        AppMode.DOUYIN -> dyRefreshSignal++
-                                                        AppMode.HONGGUO -> hgRefreshSignal++
-                                                        AppMode.BILI -> biliRefreshSignal++
-                                                    }
-                                                }
-                                            }
+                                    if (showTabletChrome && showNavigation) {
+                                        TabletNavigation(
+                                            tabs = desktopTabs.map { it.first },
+                                            selectedIndex = desktopTabs.indexOfFirst { it.second },
+                                            onSelect = { desktopTabs[it].third() },
+                                            dividerAfter = setOf(1),
+                                            modifier = Modifier.align(Alignment.CenterStart)
+                                                .statusBarsPadding().navigationBarsPadding().padding(start = 10.dp)
+                                                .then(navigationInput)
                                         )
                                     }
                                 }
@@ -383,6 +490,25 @@ fun MainShell(
                         }
                     }
                 }
+            }
+            val requestedLogin = loginMode
+            if (requestedLogin != null) {
+                val onDismiss = { loginMode = null }
+                val onSuccess = {
+                    loginMode = null
+                    accountRevision++
+                    if (requestedLogin == AppMode.BILI) biliRefreshSignal++
+                }
+                when (requestedLogin) {
+                    AppMode.BILI -> BiliQrLoginDialog(repo, onSuccess, onDismiss)
+                    AppMode.TIKTOK -> TikTokLoginDialog(onDismiss = onDismiss, onLogin = onSuccess)
+                    else -> PlatformQrLogin(requestedLogin, onDismiss, onSuccess)
+                }
+            }
+            if (managingSubscriptions) {
+                PlatformConfiguration(AppMode.TVBOX,
+                    onDismiss = { managingSubscriptions = false },
+                    onSaved = { subscriptionsRevision++ })
             }
         }
     }

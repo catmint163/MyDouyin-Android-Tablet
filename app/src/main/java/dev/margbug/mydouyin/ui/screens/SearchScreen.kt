@@ -1,313 +1,203 @@
 package dev.margbug.mydouyin.ui.screens
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import coil3.compose.AsyncImage
 import dev.margbug.mydouyin.core.CoreManager
 import dev.margbug.mydouyin.data.CoreRepository
-import dev.margbug.mydouyin.data.model.BiliVideo
+import dev.margbug.mydouyin.data.DouyinSearchLoginRequired
+import dev.margbug.mydouyin.data.PlatformCard
+import dev.margbug.mydouyin.data.PlatformCore
 import dev.margbug.mydouyin.data.model.DyVideo
-import dev.margbug.mydouyin.data.model.HgSeries
-import dev.margbug.mydouyin.ui.cupertino.CupertinoGroupedSection
-import dev.margbug.mydouyin.ui.cupertino.LiquidGlassSegmentedControl
-import dev.margbug.mydouyin.ui.cupertino.cupertinoPressScale
 import dev.margbug.mydouyin.ui.state.SearchSessionState
+import dev.margbug.mydouyin.ui.theme.AppMode
 import dev.margbug.mydouyin.ui.theme.LocalCupertinoColors
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.CancellationException
+
+private data class SourceSearchHit(
+    val title: String,
+    val subtitle: String,
+    val imageUrl: String?,
+    val ratio: Float,
+    val open: () -> Unit
+)
 
 @Composable
-fun SearchScreen(
+internal fun SearchScreen(
+    mode: AppMode,
     repo: CoreRepository,
     state: SearchSessionState,
     onOpenDouyinVideo: (DyVideo) -> Unit,
     onOpenHongguoSeries: (String, Int) -> Unit,
-    onOpenBiliVideo: (String, Long) -> Unit
+    onOpenBiliVideo: (String, Long) -> Unit,
+    onOpenPlatformVideo: (PlatformCard) -> Unit,
+    onDouyinLogin: () -> Unit,
+    focusRequest: Int = 0,
+    onSearchFocused: () -> Unit = {},
+    submitRequest: Int = 0,
+    onSearchSubmitted: () -> Unit = {}
 ) {
-    val c = LocalCupertinoColors.current
-    val scope = rememberCoroutineScope()
-    val focusManager = LocalFocusManager.current
-    val keyboardController = LocalSoftwareKeyboardController.current
-    val sourceTabs = remember { listOf("all" to "全部", "douyin" to "抖音", "hongguo" to "红果", "bili" to "B站") }
+    val colors = LocalCupertinoColors.current
+    val context = LocalContext.current
+    val focusRequester = remember { FocusRequester() }
+    val keyboard = LocalSoftwareKeyboardController.current
+    val focus = LocalFocusManager.current
+    var submitted by remember(mode) { mutableStateOf("") }
+    var request by remember(mode) { mutableIntStateOf(0) }
+    var results by remember(mode) { mutableStateOf<List<SourceSearchHit>>(emptyList()) }
+    var loading by remember(mode) { mutableStateOf(false) }
+    var error by remember(mode) { mutableStateOf<String?>(null) }
+    var needsLogin by remember(mode) { mutableStateOf(false) }
 
-    fun performSearch(q: String) {
-        val trimmed = q.trim()
-        if (trimmed.isEmpty()) return
-        focusManager.clearFocus()
-        keyboardController?.hide()
-        state.query = trimmed
-        val srcKey = sourceTabs[state.selectedIdx].first
-        val sources = if (srcKey == "all") "douyin,hongguo,bili" else srcKey
-        scope.launch {
-            state.loading = true
-            runCatching { repo.hubSearch(trimmed, sources) }
-                .onSuccess {
-                    state.result = it
-                    state.listState.scrollToItem(0)
-                }
-            state.loading = false
+    fun search() {
+        val query = state.query.trim()
+        if (query.isEmpty()) return
+        focus.clearFocus()
+        keyboard?.hide()
+        submitted = query
+        request++
+    }
+
+    LaunchedEffect(submitRequest) {
+        if (submitRequest > 0) {
+            search()
+            onSearchSubmitted()
         }
     }
 
-    LaunchedEffect(Unit) {
-        if (state.hotDy.isEmpty()) {
-            runCatching { repo.dyHot() }.onSuccess { list -> state.hotDy = list.take(8).map { it.word } }
+    LaunchedEffect(focusRequest) {
+        if (focusRequest > 0) {
+            focusRequester.requestFocus()
+            keyboard?.show()
+            onSearchFocused()
         }
-        if (state.hotBili.isEmpty()) {
-            runCatching { repo.biliHot() }.onSuccess { list -> state.hotBili = list.take(8).map { it.keyword } }
+    }
+
+    LaunchedEffect(mode, request) {
+        if (request == 0) return@LaunchedEffect
+        loading = true
+        error = null
+        needsLogin = false
+        results = emptyList()
+        try {
+            results = when (mode) {
+                AppMode.DOUYIN -> repo.dySearch(submitted, reset = true).map { video ->
+                    SourceSearchHit(video.desc.ifBlank { video.author }, video.author,
+                        CoreManager.imageUrl("dy", video.wideCover.ifBlank { video.cover.ifBlank { video.poster } }),
+                        4f / 3f) { onOpenDouyinVideo(video) }
+                }
+                AppMode.HONGGUO -> repo.hgSearch(submitted).items.map { series ->
+                    SourceSearchHit(series.title, series.displayStatus, CoreManager.imageUrl("hg", series.coverUrl), 3f / 4f) {
+                        onOpenHongguoSeries(series.id, 1)
+                    }
+                }
+                AppMode.BILI -> repo.biliSearch(submitted).items.map { video ->
+                    SourceSearchHit(video.title, video.author, CoreManager.imageUrl("bili", video.cover), 16f / 9f) {
+                        onOpenBiliVideo(video.bvid, video.cid)
+                    }
+                }
+                else -> {
+                    val core = PlatformCore.get(context)
+                    core.search(mode.sourceId, submitted).map { card ->
+                        SourceSearchHit(card.title, card.author.ifBlank { card.subtitle }, core.imageUrl(card), card.coverRatio) {
+                            onOpenPlatformVideo(card)
+                        }
+                    }
+                }
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            needsLogin = failure is DouyinSearchLoginRequired
+            error = failure.message ?: "搜索失败"
+        } finally {
+            loading = false
         }
     }
 
     Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(c.background)
-            .statusBarsPadding()
-            .padding(horizontal = 16.dp)
+        Modifier.fillMaxSize()
+            .background(Brush.radialGradient(listOf(colors.secondaryBackground, colors.background)))
+            .padding(horizontal = 18.dp, vertical = 12.dp)
     ) {
-        Spacer(Modifier.height(10.dp))
-        Text("搜索", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, color = c.label)
-        Spacer(Modifier.height(10.dp))
-
-        OutlinedTextField(
-            value = state.query,
-            onValueChange = { state.query = it },
-            placeholder = { Text("搜索抖音、红果短剧、B站内容...") },
-            singleLine = true,
-            shape = RoundedCornerShape(14.dp),
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-            keyboardActions = KeyboardActions(onSearch = { performSearch(state.query) }),
-            trailingIcon = {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (state.query.isNotEmpty()) {
-                        IconButton(onClick = {
-                            state.query = ""
-                            state.result = null
-                        }) {
-                            Icon(Icons.Default.Close, contentDescription = "清除", tint = c.secondaryLabel)
-                        }
-                    }
-                    IconButton(onClick = { performSearch(state.query) }) {
-                        Icon(Icons.Default.Search, contentDescription = "搜索", tint = c.accent)
-                    }
+        val landing = submitted.isEmpty()
+        if (landing) Spacer(Modifier.weight(1f))
+        Column(
+            Modifier.widthIn(max = if (landing) 460.dp else 600.dp).fillMaxWidth().align(Alignment.CenterHorizontally),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(if (landing) "引力场" else "${mode.label}搜索",
+                color = colors.label, style = MaterialTheme.typography.titleLarge)
+            OutlinedTextField(
+                value = state.query,
+                onValueChange = { state.query = it },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().focusRequester(focusRequester),
+                placeholder = { Text("搜索${mode.label}") },
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { search() }),
+                trailingIcon = {
+                    IconButton(onClick = ::search) { Icon(Icons.Default.Search, "搜索${mode.label}") }
                 }
-            },
-            modifier = Modifier.fillMaxWidth()
-        )
-
-        Spacer(Modifier.height(10.dp))
-        LiquidGlassSegmentedControl(
-            items = sourceTabs,
-            selectedIndex = state.selectedIdx,
-            labelOf = { it.second },
-            onSelect = { idx ->
-                state.selectedIdx = idx
-                if (state.query.isNotBlank()) performSearch(state.query)
-            },
-            height = 36.dp,
-            modifier = Modifier.fillMaxWidth()
-        )
-
-        Spacer(Modifier.height(10.dp))
-
-        val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 100.dp
-        if (state.loading) {
+            )
+        }
+        if (landing) {
+            Spacer(Modifier.weight(1f))
+        } else if (loading || error != null || results.isEmpty()) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(color = c.accent)
-            }
-        } else if (state.result == null) {
-            LazyColumn(
-                contentPadding = PaddingValues(bottom = navBottom),
-                verticalArrangement = Arrangement.spacedBy(16.dp)
-            ) {
-                if (state.hotDy.isNotEmpty()) {
-                    item {
-                        CupertinoGroupedSection(header = "抖音热搜") {
-                            state.hotDy.forEachIndexed { i, word ->
-                                Text(
-                                    text = "${i + 1}.  $word",
-                                    color = c.label,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable { performSearch(word) }
-                                        .padding(horizontal = 16.dp, vertical = 11.dp)
-                                )
-                                if (i < state.hotDy.lastIndex) {
-                                    HorizontalDivider(thickness = 0.5.dp, color = c.separator, modifier = Modifier.padding(start = 16.dp))
-                                }
-                            }
-                        }
+                if (loading) {
+                    CircularProgressIndicator(color = colors.accent)
+                } else if (error != null) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(error.orEmpty(), color = colors.secondaryLabel)
+                        if (needsLogin) TextButton(onClick = onDouyinLogin) { Text("登录抖音") }
+                        else TextButton(onClick = ::search) { Text("重试") }
                     }
-                }
-                if (state.hotBili.isNotEmpty()) {
-                    item {
-                        CupertinoGroupedSection(header = "B站热搜") {
-                            state.hotBili.forEachIndexed { i, word ->
-                                Text(
-                                    text = "${i + 1}.  $word",
-                                    color = c.label,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable { performSearch(word) }
-                                        .padding(horizontal = 16.dp, vertical = 11.dp)
-                                )
-                                if (i < state.hotBili.lastIndex) {
-                                    HorizontalDivider(thickness = 0.5.dp, color = c.separator, modifier = Modifier.padding(start = 16.dp))
-                                }
-                            }
-                        }
-                    }
+                } else {
+                    Text("在${mode.label}未找到「$submitted」", color = colors.secondaryLabel)
                 }
             }
         } else {
-            val r = state.result!!
-            if (r.hongguo.isEmpty() && r.bili.isEmpty() && r.douyin.isEmpty() && r.errors.isEmpty()) {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text(
-                        text = "未找到与「${state.query}」相关的内容",
-                        color = c.secondaryLabel,
-                        style = MaterialTheme.typography.bodyMedium
+            LazyVerticalGrid(
+                columns = GridCells.Adaptive(164.dp),
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(top = 16.dp, bottom = 20.dp),
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                items(results) { hit ->
+                    DesktopMediaCard(
+                        source = "", cover = hit.imageUrl.orEmpty(), title = hit.title,
+                        metadata = hit.subtitle, onClick = hit.open, ratio = hit.ratio
                     )
-                }
-            } else {
-                LazyColumn(
-                    state = state.listState,
-                    contentPadding = PaddingValues(bottom = navBottom),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    r.errors.forEach { (src, err) ->
-                        item {
-                            Text("$src 搜索提示：$err", style = MaterialTheme.typography.bodySmall, color = c.systemRed)
-                        }
-                    }
-
-                    if (r.hongguo.isNotEmpty()) {
-                        item { Text("红果短剧", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = c.label) }
-                        items(r.hongguo, key = { "hg_${it.id}" }) { s ->
-                            SearchHgRow(series = s, onClick = { onOpenHongguoSeries(s.id, 1) })
-                        }
-                    }
-
-                    if (r.bili.isNotEmpty()) {
-                        item { Text("哔哩哔哩", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = c.label) }
-                        items(r.bili, key = { "bili_${it.bvid}_${it.aid}" }) { v ->
-                            SearchBiliRow(video = v, onClick = { onOpenBiliVideo(v.bvid, v.cid) })
-                        }
-                    }
-
-                    if (r.douyin.isNotEmpty()) {
-                        item { Text("抖音", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = c.label) }
-                        items(r.douyin, key = { "dy_${it.id}" }) { v ->
-                            SearchDyRow(video = v, onClick = { onOpenDouyinVideo(v) })
-                        }
-                    }
                 }
             }
         }
     }
 }
 
-@Composable
-private fun SearchHgRow(series: HgSeries, onClick: () -> Unit) {
-    val c = LocalCupertinoColors.current
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .cupertinoPressScale()
-            .clip(RoundedCornerShape(14.dp))
-            .background(c.cardBackground)
-            .border(0.5.dp, c.glassBorder, RoundedCornerShape(14.dp))
-            .clickable(onClick = onClick)
-            .padding(8.dp),
-        horizontalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
-        AsyncImage(
-            model = CoreManager.imageUrl("hg", series.coverUrl),
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.size(width = 64.dp, height = 88.dp).clip(RoundedCornerShape(8.dp))
-        )
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(series.title, fontWeight = FontWeight.SemiBold, color = c.label, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(series.displayStatus.ifBlank { series.category }, style = MaterialTheme.typography.labelSmall, color = c.accent)
-            Text(series.abstract, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = c.secondaryLabel)
-        }
+internal val PlatformCard.coverRatio: Float
+    get() = when (aspect) {
+        "2:3" -> 2f / 3f
+        "3:4" -> 3f / 4f
+        "9:16" -> 9f / 16f
+        else -> 16f / 9f
     }
-}
-
-@Composable
-private fun SearchBiliRow(video: BiliVideo, onClick: () -> Unit) {
-    val c = LocalCupertinoColors.current
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .cupertinoPressScale()
-            .clip(RoundedCornerShape(14.dp))
-            .background(c.cardBackground)
-            .border(0.5.dp, c.glassBorder, RoundedCornerShape(14.dp))
-            .clickable(onClick = onClick)
-            .padding(8.dp),
-        horizontalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
-        AsyncImage(
-            model = CoreManager.imageUrl("bili", video.cover),
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.size(width = 112.dp, height = 68.dp).clip(RoundedCornerShape(8.dp))
-        )
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(video.title, fontWeight = FontWeight.SemiBold, color = c.label, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
-            Text(video.author, style = MaterialTheme.typography.labelSmall, color = c.secondaryLabel)
-        }
-    }
-}
-
-@Composable
-private fun SearchDyRow(video: DyVideo, onClick: () -> Unit) {
-    val c = LocalCupertinoColors.current
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .cupertinoPressScale()
-            .clip(RoundedCornerShape(14.dp))
-            .background(c.cardBackground)
-            .border(0.5.dp, c.glassBorder, RoundedCornerShape(14.dp))
-            .clickable(onClick = onClick)
-            .padding(8.dp),
-        horizontalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
-        AsyncImage(
-            model = CoreManager.imageUrl("dy", video.cover.ifBlank { video.poster }),
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.size(width = 64.dp, height = 88.dp).clip(RoundedCornerShape(8.dp))
-        )
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(video.desc.ifBlank { video.author }, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold, color = c.label)
-            Text("@${video.author}", style = MaterialTheme.typography.labelSmall, color = c.secondaryLabel)
-        }
-    }
-}

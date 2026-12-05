@@ -363,7 +363,8 @@ data class BiliSeason(
 data class BiliRelation(
     val liked: Boolean = false,
     val coins: Int = 0,
-    val favorited: Boolean = false
+    val favorited: Boolean = false,
+    val watchLater: Boolean? = null
 )
 
 @Serializable

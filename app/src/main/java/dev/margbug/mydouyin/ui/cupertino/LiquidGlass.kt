@@ -455,14 +455,11 @@ fun FloatingLiquidGlassBottomBar(
             .padding(horizontal = 18.dp, vertical = 10.dp),
         contentAlignment = Alignment.Center
     ) {
-        SoftLightSurface(
-            shape = RoundedCornerShape(31.dp),
-            onDarkMedia = onDarkMedia,
-            blurRadius = 34.dp,
-            elevation = 14.dp,
+        FloatingGlass(
+            onMedia = onDarkMedia,
             modifier = Modifier
-                .fillMaxWidth()
-                .height(62.dp)
+                .widthIn(max = 388.dp).fillMaxWidth()
+                .height(54.dp)
         ) {
             BoxWithConstraints(
                 modifier = Modifier
@@ -500,8 +497,8 @@ fun FloatingLiquidGlassBottomBar(
                 val lensFill = if (darkSurface) {
                     Brush.verticalGradient(
                         listOf(
-                            Color.White.copy(alpha = 0.22f),
-                            Color.White.copy(alpha = 0.11f)
+                            Color.White.copy(alpha = 0.18f),
+                            Color.White.copy(alpha = 0.06f)
                         )
                     )
                 } else {
@@ -539,12 +536,12 @@ fun FloatingLiquidGlassBottomBar(
                                 scaleX = lensScale
                                 scaleY = lensScale
                             }
-                            .clip(RoundedCornerShape(27.dp))
+                            .clip(CircleShape)
                             .background(lensFill)
                             .border(
                                 0.75.dp,
-                                Color.White.copy(alpha = if (darkSurface) 0.28f else 0.96f),
-                                RoundedCornerShape(27.dp)
+                                Brush.linearGradient(listOf(Color.White.copy(alpha = 0.55f), Color.White.copy(alpha = 0.12f), Color(0x8878A4D0))),
+                                CircleShape
                             )
                     )
 
@@ -576,7 +573,7 @@ fun FloatingLiquidGlassBottomBar(
                                     contentDescription = tab.title,
                                     tint = tint,
                                     modifier = Modifier
-                                        .size(22.dp)
+                                        .size(18.dp)
                                         .graphicsLayer {
                                             scaleX = scale
                                             scaleY = scale

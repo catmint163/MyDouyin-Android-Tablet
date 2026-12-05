@@ -1,6 +1,7 @@
 # Keep JNI native bridge methods intact
 -keep class dev.margbug.mydouyin.core.RustCoreBridge { *; }
 -keep class dev.margbug.mydouyin.core.HgBridge { *; }
+-keep class dev.margbug.mydouyin.tv.core.CoreBridge { *; }
 -keepclassmembers class dev.margbug.mydouyin.core.DouyinWebBridge$JsBridge {
     @android.webkit.JavascriptInterface <methods>;
 }

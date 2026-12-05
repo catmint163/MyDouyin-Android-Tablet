@@ -692,17 +692,20 @@ struct BiliCommentsQuery {
     aid: i64,
     #[serde(default)]
     offset: String,
-    #[serde(default)]
+    #[serde(default = "default_bili_comment_sort")]
     sort: i32,
 }
 
+fn default_bili_comment_sort() -> i32 { 3 }
+
 async fn handle_bili_comments(State(st): State<AppState>, Query(q): Query<BiliCommentsQuery>) -> Response {
     match st.bili.comments(q.aid, &q.offset, q.sort).await {
-        Ok((items, next_offset, has_more, total)) => Json(json!({
+        Ok((items, next_offset, has_more, total, guest_limited)) => Json(json!({
             "items": items,
             "nextOffset": next_offset,
             "hasMore": has_more,
             "total": total,
+            "guestLimited": guest_limited,
         })).into_response(),
         Err(e) => err_json(StatusCode::BAD_GATEWAY, e),
     }
@@ -772,10 +775,12 @@ struct BiliInteractReq {
     bvid: String,
     #[serde(default)]
     like: bool,
+    #[serde(default)]
+    aid: i64,
 }
 
 async fn handle_bili_interact(State(st): State<AppState>, Json(req): Json<BiliInteractReq>) -> Response {
-    match st.bili.interact(&req.action, req.bvid.trim(), req.like).await {
+    match st.bili.interact(&req.action, req.bvid.trim(), req.aid, req.like).await {
         Ok(rel) => Json(json!({ "ok": true, "relation": rel })).into_response(),
         Err(e) => err_json(StatusCode::BAD_GATEWAY, e),
     }

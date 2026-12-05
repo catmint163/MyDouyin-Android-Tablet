@@ -1,8 +1,8 @@
 package dev.margbug.mydouyin.ui.screens
 
-import android.app.Activity
 import android.content.pm.ActivityInfo
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalActivity
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
@@ -14,7 +14,7 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTapGestures
+import dev.margbug.mydouyin.ui.components.detectPlaybackTaps
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -38,7 +38,6 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -53,10 +52,11 @@ import dev.margbug.mydouyin.data.model.BiliLiveRoom
 import dev.margbug.mydouyin.data.model.BiliVideo
 import dev.margbug.mydouyin.player.MediaTrackMeta
 import dev.margbug.mydouyin.ui.components.ExoVideoPlayer
+import dev.margbug.mydouyin.ui.components.observePlaybackControls
+import dev.margbug.mydouyin.ui.components.rememberPlaybackControls
 import dev.margbug.mydouyin.ui.components.formatCount
 import dev.margbug.mydouyin.ui.components.formatDuration
 import dev.margbug.mydouyin.ui.cupertino.CupertinoGlassSurface
-import dev.margbug.mydouyin.ui.cupertino.LiquidGlassSegmentedControl
 import dev.margbug.mydouyin.ui.cupertino.SoftLightSurface
 import dev.margbug.mydouyin.ui.cupertino.cupertinoPressScale
 import dev.margbug.mydouyin.ui.state.BiliSessionState
@@ -75,6 +75,7 @@ fun BiliScreen(
     modifier: Modifier = Modifier
 ) {
     val c = LocalCupertinoColors.current
+    val tabletLayout = LocalTabletLayout.current
     val scope = rememberCoroutineScope()
 
     fun currentQueryKey() = "${state.activeTab}_${state.selectedRegionTid}_${state.selectedRankRid}"
@@ -205,11 +206,11 @@ fun BiliScreen(
     val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val contentTopPad by animateDpAsState(
-        targetValue = statusTop + if (showSubTabs) 104.dp else 60.dp,
+        targetValue = if (showSubTabs) statusTop + 106.dp else 0.dp,
         animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMediumLow),
         label = "biliContentTopPad"
     )
-    val floatingBottomPad = navBottom + 100.dp
+    val floatingBottomPad = navBottom + if (tabletLayout) 20.dp else 100.dp
 
     Box(modifier = modifier.fillMaxSize().background(c.background)) {
         Column(modifier = Modifier.fillMaxSize().padding(top = contentTopPad)) {
@@ -271,7 +272,7 @@ fun BiliScreen(
             } else if (state.activeTab == BiliSubTab.LIVE) {
                 LazyVerticalGrid(
                     state = state.liveGridState,
-                    columns = GridCells.Fixed(2),
+                    columns = if (tabletLayout) GridCells.Adaptive(180.dp) else GridCells.Fixed(2),
                     contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 8.dp, bottom = floatingBottomPad),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -300,7 +301,7 @@ fun BiliScreen(
             } else {
                 LazyVerticalGrid(
                     state = state.gridState,
-                    columns = GridCells.Fixed(2),
+                    columns = if (tabletLayout) GridCells.Adaptive(180.dp) else GridCells.Fixed(2),
                     contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 8.dp, bottom = floatingBottomPad),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -337,15 +338,14 @@ fun BiliScreen(
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()
                 .statusBarsPadding()
-                .padding(top = 56.dp, start = 14.dp, end = 14.dp)
+                .padding(top = 58.dp, start = 14.dp, end = 14.dp)
         ) {
-            LiquidGlassSegmentedControl(
+            FloatingTabs(
                 items = BiliSubTab.entries,
                 selectedIndex = state.activeTab.ordinal,
                 labelOf = { it.label },
                 onSelect = { state.activeTab = BiliSubTab.entries[it] },
-                height = 36.dp,
-                modifier = Modifier.fillMaxWidth()
+                modifier = if (tabletLayout) Modifier.width(360.dp) else Modifier.fillMaxWidth()
             )
         }
     }
@@ -468,14 +468,14 @@ private fun BiliLiveOverlay(
     onClose: () -> Unit
 ) {
     val c = LocalCupertinoColors.current
-    val activity = LocalContext.current as? Activity
+    val activity = LocalActivity.current
     var fullscreen by remember { mutableStateOf(false) }
-    var showControls by remember { mutableStateOf(true) }
     var isPlaying by remember(room.roomId) { mutableStateOf(true) }
     var proxyUrl by remember(room.roomId) { mutableStateOf<String?>(null) }
     var routeId by remember(room.roomId) { mutableStateOf("") }
     var err by remember(room.roomId) { mutableStateOf<String?>(null) }
     var reloadTrigger by remember(room.roomId) { mutableIntStateOf(0) }
+    val liveControls = rememberPlaybackControls(room.roomId)
 
     fun setFullscreen(enabled: Boolean) {
         fullscreen = enabled
@@ -527,10 +527,11 @@ private fun BiliLiveOverlay(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
-            .pointerInput(room.roomId) {
-                detectTapGestures(
-                    onTap = { showControls = !showControls },
-                    onDoubleTap = { isPlaying = !isPlaying }
+            .observePlaybackControls(liveControls)
+            .pointerInput(room.roomId, liveControls.autoHide) {
+                detectPlaybackTaps(
+                    liveControls,
+                    onTogglePlayback = { isPlaying = !isPlaying }
                 )
             }
     ) {
@@ -570,7 +571,7 @@ private fun BiliLiveOverlay(
         }
 
         AnimatedVisibility(
-            visible = showControls,
+            visible = liveControls.visible,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier.align(Alignment.TopStart)

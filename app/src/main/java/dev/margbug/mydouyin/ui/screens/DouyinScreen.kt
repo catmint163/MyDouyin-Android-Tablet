@@ -1,8 +1,10 @@
 package dev.margbug.mydouyin.ui.screens
 
-import android.app.Activity
+import android.content.Intent
 import android.content.pm.ActivityInfo
+import android.net.Uri
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalActivity
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
@@ -15,7 +17,8 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTapGestures
+import dev.margbug.mydouyin.ui.components.detectPlaybackTaps
+import dev.margbug.mydouyin.ui.components.RegisterFeedPlaybackControls
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -29,13 +32,14 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.Comment
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -52,6 +56,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.AspectRatioFrameLayout
 import coil3.compose.AsyncImage
 import dev.margbug.mydouyin.core.CoreManager
@@ -65,7 +70,10 @@ import dev.margbug.mydouyin.data.model.HubHistoryItem
 import dev.margbug.mydouyin.player.MediaTrackMeta
 import dev.margbug.mydouyin.ui.components.*
 import dev.margbug.mydouyin.ui.cupertino.CupertinoGlassSurface
-import dev.margbug.mydouyin.ui.cupertino.LiquidGlassSegmentedControl
+import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.hazeSource
+import dev.margbug.mydouyin.ui.cupertino.GlassIconButton
+import dev.margbug.mydouyin.ui.cupertino.LocalHazeState
 import dev.margbug.mydouyin.ui.cupertino.SoftLightOptionOverlay
 import dev.margbug.mydouyin.ui.cupertino.SoftLightSurface
 import dev.margbug.mydouyin.ui.cupertino.cupertinoPressScale
@@ -89,6 +97,7 @@ fun DouyinScreen(
     modifier: Modifier = Modifier
 ) {
     val c = LocalCupertinoColors.current
+    val tabletLayout = LocalTabletLayout.current
     val scope = rememberCoroutineScope()
     var widescreenActive by remember { mutableStateOf(false) }
 
@@ -229,11 +238,11 @@ fun DouyinScreen(
     val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val gridTopPad by animateDpAsState(
-        targetValue = statusTop + if (showSubTabs) 106.dp else 60.dp,
+        targetValue = if (showSubTabs) statusTop + 106.dp else 0.dp,
         animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMediumLow),
         label = "dyGridTopPad"
     )
-    val floatingBottomPad = navBottom + 100.dp
+    val floatingBottomPad = navBottom + if (tabletLayout) 20.dp else 100.dp
 
     Box(modifier = modifier.fillMaxSize()) {
         when (state.activeTab) {
@@ -288,13 +297,21 @@ fun DouyinScreen(
                     } else {
                         LazyVerticalGrid(
                             state = state.picksGridState,
-                            columns = GridCells.Fixed(2),
+                            columns = if (tabletLayout) GridCells.Adaptive(180.dp) else GridCells.Fixed(2),
                             contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 8.dp, bottom = floatingBottomPad),
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
                             items(state.picksVideos, key = { it.id }) { item ->
-                                DouyinVideoCard(item = item, onClick = { state.selectedGridVideo = item })
+                                if (tabletLayout) {
+                                    DesktopMediaCard(
+                                        "dy", item.wideCover.ifBlank { item.cover.ifBlank { item.poster } },
+                                        item.desc.ifBlank { item.author }, "@${item.author}",
+                                        { state.selectedGridVideo = item }
+                                    )
+                                } else {
+                                    DouyinVideoCard(item = item, onClick = { state.selectedGridVideo = item })
+                                }
                             }
                             if (state.picksVideos.isNotEmpty()) {
                                 item {
@@ -357,7 +374,7 @@ fun DouyinScreen(
                         else -> {
                             LazyVerticalGrid(
                                 state = state.liveGridState,
-                                columns = GridCells.Fixed(2),
+                                columns = if (tabletLayout) GridCells.Adaptive(180.dp) else GridCells.Fixed(2),
                                 contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = gridTopPad, bottom = floatingBottomPad),
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -398,15 +415,14 @@ fun DouyinScreen(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .statusBarsPadding()
-                .padding(top = 56.dp)
+                .padding(top = 58.dp)
         ) {
-            LiquidGlassSegmentedControl(
+            FloatingTabs(
                 items = DouyinSubTab.entries,
                 selectedIndex = state.activeTab.ordinal,
                 labelOf = { it.label },
                 onSelect = { state.activeTab = DouyinSubTab.entries[it] },
-                height = 36.dp,
-                modifier = Modifier.width(224.dp)
+                modifier = Modifier.width(190.dp)
             )
         }
     }
@@ -449,7 +465,7 @@ private fun DouyinFeedPager(
     val safeInitPage = state.feedPageIndex.coerceIn(0, (videos.size - 1).coerceAtLeast(0))
     val pagerState = rememberPagerState(initialPage = safeInitPage, pageCount = { videos.size })
     val scope = rememberCoroutineScope()
-    val activity = LocalContext.current as? Activity
+    val activity = LocalActivity.current
     var widescreenMode by remember { mutableStateOf(false) }
 
     fun setWidescreen(enabled: Boolean) {
@@ -504,7 +520,7 @@ private fun DouyinFeedPager(
     VerticalPager(
         state = pagerState,
         beyondViewportPageCount = 1,
-        modifier = Modifier.fillMaxSize().background(Color.Black)
+        modifier = Modifier.fillMaxSize()
     ) { page ->
         val vid = videos[page]
         DouyinVideoPage(
@@ -512,7 +528,8 @@ private fun DouyinFeedPager(
             settings = settings,
             video = vid,
             isActive = isScreenActive && pagerState.currentPage == page,
-            hasFloatingBottomBar = true,
+            autoNext = state.autoNext,
+            onAutoNextChanged = { state.autoNext = it },
             savedPositionMs = state.savedPositions[vid.id] ?: 0L,
             onSavePosition = { ms -> state.savedPositions[vid.id] = ms },
             onSkipNext = if (page < videos.lastIndex) {
@@ -527,13 +544,15 @@ private fun DouyinFeedPager(
     }
 }
 
+@androidx.annotation.OptIn(UnstableApi::class)
 @Composable
 private fun DouyinVideoPage(
     repo: CoreRepository,
     settings: AppSettings,
     video: DyVideo,
     isActive: Boolean,
-    hasFloatingBottomBar: Boolean = false,
+    autoNext: Boolean = false,
+    onAutoNextChanged: (Boolean) -> Unit = {},
     savedPositionMs: Long = 0L,
     onSavePosition: (Long) -> Unit = {},
     onSkipNext: (() -> Unit)? = null,
@@ -544,7 +563,7 @@ private fun DouyinVideoPage(
 ) {
     val c = LocalCupertinoColors.current
     val context = LocalContext.current
-    val activity = context as? Activity
+    val activity = LocalActivity.current
     val haptic = LocalHapticFeedback.current
     val clock = remember(video.id) { PlaybackClock() }
     var proxyUrl by remember(video.id) { mutableStateOf<String?>(null) }
@@ -556,7 +575,7 @@ private fun DouyinVideoPage(
     var showDanmaku by remember { mutableStateOf(settings.danmakuEnabled) }
     var danmakuList by remember(video.id) { mutableStateOf<List<DanmakuItem>>(emptyList()) }
     var posMs by remember(video.id) { mutableLongStateOf(savedPositionMs) }
-    val initialResumeMs = remember(video.id) { savedPositionMs }
+    var initialResumeMs by remember(video.id) { mutableLongStateOf(savedPositionMs) }
     var durMs by remember(video.id) { mutableLongStateOf(video.durationMs) }
     var seekToMs by remember(video.id) { mutableStateOf<Long?>(null) }
     var videoWidth by remember(video.id) { mutableIntStateOf(video.width) }
@@ -564,11 +583,45 @@ private fun DouyinVideoPage(
     val isManagedWidescreen = externalWidescreenMode != null && onExternalSetWidescreen != null
     var localWidescreenMode by remember(video.id) { mutableStateOf(false) }
     val widescreenMode = externalWidescreenMode ?: localWidescreenMode
-    var showControls by remember(video.id) { mutableStateOf(true) }
-    var menuExpanded by remember(video.id) { mutableStateOf(false) }
     var showComments by remember(video.id) { mutableStateOf(false) }
     var playError by remember(video.id) { mutableStateOf<String?>(null) }
     var localLiked by remember(video.id) { mutableStateOf(false) }
+    val collections = remember(context) { context.getSharedPreferences("local_collections", android.content.Context.MODE_PRIVATE) }
+    var localCollected by remember(video.id) { mutableStateOf(collections.getBoolean(video.id, false)) }
+    var listenOnly by remember(video.id) { mutableStateOf(false) }
+    var clearView by remember { mutableStateOf(false) }
+    var zoom by remember { mutableStateOf(false) }
+    var muted by remember { mutableStateOf(false) }
+    var showMore by remember { mutableStateOf(false) }
+    var showQualities by remember { mutableStateOf(false) }
+    val controls = rememberPlaybackControls(video.id, showSpeedPicker || showQualities || showMore || showComments)
+    RegisterFeedPlaybackControls(controls, isActive)
+    val openAuthor = LocalOpenDouyinAuthor.current
+    LaunchedEffect(proxyUrl, isActive) {
+        if (isActive && proxyUrl != null) controls.reveal()
+    }
+    val qualities = remember(video.qualities) {
+        video.qualities.filter { it.name.isNotBlank() && it.playUrl.isNotBlank() }.distinctBy { it.name }
+    }
+    var selectedQuality by remember(video.id) { mutableIntStateOf(0) }
+    val requestedUrl = qualities.getOrNull(selectedQuality - 1)?.playUrl ?: video.playUrl
+    var loadedUrl by remember(video.id) { mutableStateOf<String?>(null) }
+    val tabletPlayer = LocalTabletLayout.current && !widescreenMode
+    val mediaHaze = remember { HazeState() }
+    val shareLink = remember(video.id, video.isLive, video.live?.webRid, video.isAlbum) {
+        val id = if (video.isLive) video.live?.webRid.orEmpty() else video.id
+        if (id.isBlank()) null else Uri.Builder()
+            .scheme("https")
+            .authority(if (video.isLive) "live.douyin.com" else "www.douyin.com")
+            .apply { if (!video.isLive) appendPath(if (video.isAlbum) "note" else "video") }
+            .appendPath(id)
+            .build()
+            .toString()
+    }
+
+    LaunchedEffect(isActive) {
+        if (!isActive) showComments = false
+    }
 
     val boostSpeed = if (speed >= 2.0f) 3.0f else 2.0f
     val effectiveSpeed = if (longPressBoosting) boostSpeed else speed
@@ -624,8 +677,10 @@ private fun DouyinVideoPage(
         }
     }
 
-    LaunchedEffect(isActive, video.id) {
-        if (isActive && proxyUrl == null && !video.isAlbum && (video.isLive || video.playUrl.isNotBlank())) {
+    LaunchedEffect(isActive, video.id, requestedUrl) {
+        if (isActive && (proxyUrl == null || loadedUrl != requestedUrl) && !video.isAlbum &&
+            (video.isLive || requestedUrl.isNotBlank())
+        ) {
             playError = null
             val playTask = if (video.isLive) {
                 val webRid = video.live?.webRid.orEmpty()
@@ -636,14 +691,19 @@ private fun DouyinVideoPage(
                 }
             } else {
                 runCatching {
-                    val res = repo.dyPlay(video.playUrl, vod = true)
+                    val res = repo.dyPlay(requestedUrl, vod = true)
                     res.routeId to res.proxyUrl
                 }
             }
             playTask
                 .onSuccess { (rid, url) ->
+                    val previousRoute = routeId
+                    initialResumeMs = posMs
+                    loadedUrl = requestedUrl
                     routeId = rid
                     proxyUrl = url
+                    if (previousRoute.isNotBlank() && previousRoute != rid) repo.releaseStream(previousRoute)
+                    if (previousRoute.isNotBlank()) return@onSuccess
                     repo.saveHistory(
                         HubHistoryItem(
                             src = "douyin",
@@ -663,443 +723,422 @@ private fun DouyinVideoPage(
         }
     }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color.Black)
-            .pointerInput(video.id, widescreenMode) {
-                detectTapGestures(
-                    onPress = {
-                        try {
-                            tryAwaitRelease()
-                        } finally {
-                            longPressBoosting = false
-                        }
-                    },
-                    onTap = {
-                        showControls = !showControls
-                        if (!showControls) menuExpanded = false
-                    },
-                    onDoubleTap = {
-                        isPlaying = !isPlaying
-                    },
-                    onLongPress = {
-                        if (!video.isAlbum) {
-                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            longPressBoosting = true
-                        }
-                    }
-                )
-            }
-    ) {
-        if (video.isAlbum && video.album != null) {
-            val photos = video.album.photos
-            val hState = rememberPagerState(pageCount = { photos.size.coerceAtLeast(1) })
-            HorizontalPager(state = hState, modifier = Modifier.fillMaxSize()) { idx ->
-                val p = photos[idx]
-                AsyncImage(
-                    model = CoreManager.imageUrl("dy", p.url.ifBlank { p.fallbackUrl }),
-                    contentDescription = null,
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier.fillMaxSize()
-                )
-            }
-            if (isActive && video.album.musicUrl.isNotBlank()) {
-                LaunchedEffect(video.album.musicUrl) {
-                    if (proxyUrl == null) {
-                        runCatching { repo.dyPlay(video.album.musicUrl, vod = true) }
-                            .onSuccess {
-                                routeId = it.routeId
-                                proxyUrl = it.proxyUrl
-                            }
-                    }
-                }
-                val trackMeta = remember(video.id) {
-                    MediaTrackMeta(
-                        id = video.id,
-                        title = video.desc.ifBlank { "@${video.author}" },
-                        artist = "@${video.author}",
-                        sourceLabel = "抖音 · 图文配乐",
-                        artworkUrl = CoreManager.imageUrl("dy", video.cover.ifBlank { video.poster }).orEmpty()
-                    )
-                }
-                if (proxyUrl != null) {
-                    ExoVideoPlayer(
-                        url = proxyUrl,
-                        isActive = isActive,
-                        isPlayingRequested = isPlaying,
-                        speed = effectiveSpeed,
-                        playbackClock = clock,
-                        mediaMeta = trackMeta,
-                        onIsPlayingChanged = { playing -> isPlaying = playing },
-                        onSkipNext = onSkipNext,
-                        onSkipPrevious = onSkipPrevious,
-                        modifier = Modifier.size(1.dp)
-                    )
-                }
-            }
-        } else {
-            val trackMeta = remember(video.id) {
-                MediaTrackMeta(
-                    id = video.id,
-                    title = video.desc.ifBlank { "@${video.author}" },
-                    artist = "@${video.author}",
-                    sourceLabel = "抖音",
-                    artworkUrl = CoreManager.imageUrl("dy", video.cover.ifBlank { video.poster }).orEmpty()
-                )
-            }
-            if (proxyUrl != null) {
-                ExoVideoPlayer(
-                    url = proxyUrl,
-                    isActive = isActive,
-                    isPlayingRequested = isPlaying,
-                    speed = effectiveSpeed,
-                    repeatMode = if (video.isLive) Player.REPEAT_MODE_OFF else Player.REPEAT_MODE_ONE,
-                    resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT,
-                    seekToMs = seekToMs,
-                    initialPositionMs = initialResumeMs,
-                    playbackClock = clock,
-                    mediaMeta = trackMeta,
-                    onPositionUpdate = { p, d ->
-                        posMs = p
-                        if (p > 0L) onSavePosition(p)
-                        if (d > 0) durMs = d
-                    },
-                    onSeekConsumed = { seekToMs = null },
-                    onVideoSizeChanged = { w, h ->
-                        videoWidth = w
-                        videoHeight = h
-                    },
-                    onIsPlayingChanged = { playing -> isPlaying = playing },
-                    onSkipNext = onSkipNext,
-                    onSkipPrevious = onSkipPrevious,
-                    onError = { playError = it },
-                    modifier = Modifier.fillMaxSize()
-                )
-            } else {
-                AsyncImage(
-                    model = CoreManager.imageUrl("dy", video.poster.ifBlank { video.cover }),
-                    contentDescription = null,
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier.fillMaxSize()
-                )
-            }
-            DanmakuOverlay(
-                items = danmakuList,
-                clock = clock,
-                enabled = showDanmaku && isActive,
-                opacity = settings.danmakuOpacity,
-                speedFactor = settings.danmakuSpeed,
-                fontScale = settings.danmakuFontScale,
-                areaRatio = settings.danmakuAreaRatio,
-                modifier = if (widescreenMode) {
-                    Modifier.padding(top = 24.dp, bottom = 72.dp)
-                } else {
-                    Modifier.statusBarsPadding().padding(top = 104.dp, bottom = 180.dp)
-                }
-            )
-        }
-
-        AnimatedVisibility(
-            visible = longPressBoosting,
-            enter = fadeIn(),
-            exit = fadeOut(),
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .statusBarsPadding()
-                .padding(top = if (widescreenMode) 18.dp else 108.dp)
-        ) {
-            SoftLightSurface(
-                shape = CircleShape,
-                onDarkMedia = true,
-                blurRadius = 24.dp
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
-                ) {
-                    Icon(Icons.Default.FastForward, contentDescription = null, tint = c.accent, modifier = Modifier.size(16.dp))
-                    Text(
-                        text = "${boostSpeed}x 倍速播放中",
-                        color = Color.White,
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
-            }
-        }
-
-        if (!isPlaying) {
-            SoftLightSurface(
-                shape = CircleShape,
-                onDarkMedia = true,
-                blurRadius = 22.dp,
+    CompositionLocalProvider(LocalHazeState provides mediaHaze) {
+        Box(Modifier.fillMaxSize()) {
+            Box(
                 modifier = Modifier
-                    .align(Alignment.Center)
-                    .size(64.dp)
-                    .clickable { isPlaying = true }
+                    .fillMaxSize()
+                    .background(Color.Black)
+                    .observePlaybackControls(controls)
+                    .pointerInput(video.id, widescreenMode, tabletPlayer, controls.autoHide) {
+                        detectPlaybackTaps(
+                            controls,
+                            onTogglePlayback = { isPlaying = !isPlaying },
+                            onPress = {
+                                try {
+                                    tryAwaitRelease()
+                                } finally {
+                                    longPressBoosting = false
+                                }
+                            },
+                            onLongPress = {
+                                if (!video.isAlbum) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    longPressBoosting = true
+                                }
+                            }
+                        )
+                    }
             ) {
-                Icon(
-                    imageVector = Icons.Default.PlayArrow,
-                    contentDescription = "播放",
-                    tint = Color.White,
-                    modifier = Modifier.size(36.dp).align(Alignment.Center)
-                )
-            }
-        }
+                Box(Modifier.fillMaxSize().hazeSource(mediaHaze)) {
+                    if (!video.isAlbum && !settings.stretchVideoToFill && !zoom) {
+                        AsyncImage(
+                            model = CoreManager.imageUrl("dy", video.cover.ifBlank { video.poster }),
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.matchParentSize().blur(30.dp).alpha(0.58f)
+                        )
+                    }
+                    if (video.isAlbum && video.album != null) {
+                        val photos = video.album.photos
+                        val hState = rememberPagerState(pageCount = { photos.size.coerceAtLeast(1) })
+                        HorizontalPager(state = hState, modifier = Modifier.fillMaxSize()) { idx ->
+                            val p = photos[idx]
+                            AsyncImage(
+                                model = CoreManager.imageUrl("dy", p.url.ifBlank { p.fallbackUrl }),
+                                contentDescription = null,
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+                        if (isActive && video.album.musicUrl.isNotBlank()) {
+                            LaunchedEffect(video.album.musicUrl) {
+                                if (proxyUrl == null) {
+                                    runCatching { repo.dyPlay(video.album.musicUrl, vod = true) }
+                                        .onSuccess {
+                                            routeId = it.routeId
+                                            proxyUrl = it.proxyUrl
+                                        }
+                                }
+                            }
+                            val trackMeta = remember(video.id) {
+                                MediaTrackMeta(
+                                    id = video.id,
+                                    title = video.desc.ifBlank { "@${video.author}" },
+                                    artist = "@${video.author}",
+                                    sourceLabel = "抖音 · 图文配乐",
+                                    artworkUrl = CoreManager.imageUrl("dy", video.cover.ifBlank { video.poster }).orEmpty()
+                                )
+                            }
+                            if (proxyUrl != null) {
+                                ExoVideoPlayer(
+                                    url = proxyUrl,
+                                    isActive = isActive,
+                                    isPlayingRequested = isPlaying,
+                                    speed = effectiveSpeed,
+                                    playbackClock = clock,
+                                    mediaMeta = trackMeta,
+                                    onIsPlayingChanged = { playing -> isPlaying = playing },
+                                    onSkipNext = onSkipNext,
+                                    onSkipPrevious = onSkipPrevious,
+                                    modifier = Modifier.size(1.dp)
+                                )
+                            }
+                        }
+                    } else {
+                        val trackMeta = remember(video.id) {
+                            MediaTrackMeta(
+                                id = video.id,
+                                title = video.desc.ifBlank { "@${video.author}" },
+                                artist = "@${video.author}",
+                                sourceLabel = "抖音",
+                                artworkUrl = CoreManager.imageUrl("dy", video.cover.ifBlank { video.poster }).orEmpty()
+                            )
+                        }
+                        if (proxyUrl != null) {
+                            ExoVideoPlayer(
+                                url = proxyUrl,
+                                isActive = isActive,
+                                isPlayingRequested = isPlaying,
+                                speed = effectiveSpeed,
+                                repeatMode = if (video.isLive || (autoNext && onSkipNext != null)) {
+                                    Player.REPEAT_MODE_OFF
+                                } else Player.REPEAT_MODE_ONE,
+                                resizeMode = if (zoom && !settings.stretchVideoToFill) {
+                                    AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                                } else null,
+                                backgroundColor = Color.Transparent,
+                                volume = if (muted) 0f else 1f,
+                                seekToMs = seekToMs,
+                                initialPositionMs = initialResumeMs,
+                                playbackClock = clock,
+                                mediaMeta = trackMeta,
+                                onPositionUpdate = { p, d ->
+                                    posMs = p
+                                    if (p > 0L) onSavePosition(p)
+                                    if (d > 0) durMs = d
+                                },
+                                onSeekConsumed = { seekToMs = null },
+                                onVideoSizeChanged = { w, h ->
+                                    videoWidth = w
+                                    videoHeight = h
+                                },
+                                onIsPlayingChanged = { playing -> isPlaying = playing },
+                                onSkipNext = onSkipNext,
+                                onSkipPrevious = onSkipPrevious,
+                                onEnded = { if (autoNext && !video.isLive) onSkipNext?.invoke() },
+                                onError = { playError = it },
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        } else {
+                            AsyncImage(
+                                model = CoreManager.imageUrl("dy", video.poster.ifBlank { video.cover }),
+                                contentDescription = null,
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+                        if (listenOnly && !video.isAlbum) {
+                            AsyncImage(
+                                model = CoreManager.imageUrl("dy", video.poster.ifBlank { video.cover }),
+                                contentDescription = "听抖音",
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier.fillMaxSize().background(Color.Black)
+                            )
+                        }
+                        DanmakuOverlay(
+                            items = danmakuList,
+                            clock = clock,
+                            enabled = showDanmaku && isActive && !clearView && !listenOnly,
+                            opacity = settings.danmakuOpacity,
+                            speedFactor = settings.danmakuSpeed,
+                            fontScale = settings.danmakuFontScale,
+                            areaRatio = settings.danmakuAreaRatio,
+                            modifier = when {
+                                tabletPlayer -> Modifier.statusBarsPadding()
+                                    .padding(top = DesktopHeaderHeight + 8.dp, bottom = 94.dp)
+                                widescreenMode -> Modifier.padding(top = 24.dp, bottom = 72.dp)
+                                else -> Modifier.statusBarsPadding().padding(top = 104.dp, bottom = 180.dp)
+                            }
+                        )
+                    }
+                }
 
-        if (playError != null) {
-            CupertinoGlassSurface(
-                shape = RoundedCornerShape(14.dp),
-                color = Color.Black.copy(alpha = 0.72f),
-                modifier = Modifier.align(Alignment.Center).padding(horizontal = 24.dp)
-            ) {
-                Text(
-                    text = playError ?: "",
-                    color = Color(0xFFFF6961),
-                    style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.padding(12.dp)
-                )
-            }
-        }
-
-        AnimatedVisibility(
-            visible = showControls,
-            enter = fadeIn(),
-            exit = fadeOut(),
-            modifier = Modifier.fillMaxSize()
-        ) {
-            Box(modifier = Modifier.fillMaxSize()) {
-                if (widescreenMode) {
+                AnimatedVisibility(
+                    visible = longPressBoosting,
+                    enter = fadeIn(),
+                    exit = fadeOut(),
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .statusBarsPadding().padding(top = if (widescreenMode) 18.dp else 108.dp)
+                ) {
                     SoftLightSurface(
-                        shape = RoundedCornerShape(22.dp),
+                        shape = CircleShape,
                         onDarkMedia = true,
-                        modifier = Modifier
-                            .align(Alignment.TopCenter)
-                            .fillMaxWidth()
-                            .padding(horizontal = 18.dp, vertical = 14.dp)
+                        blurRadius = 24.dp
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
                         ) {
-                            IconButton(onClick = { setWidescreen(false) }) {
-                                Icon(Icons.Default.ArrowBackIosNew, contentDescription = "退出全屏", tint = Color.White, modifier = Modifier.size(18.dp))
-                            }
+                            Icon(Icons.Default.FastForward, contentDescription = null, tint = c.accent, modifier = Modifier.size(16.dp))
                             Text(
-                                text = "@${video.author} · ${video.desc}",
+                                text = "${boostSpeed}x 倍速播放中",
                                 color = Color.White,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                style = MaterialTheme.typography.bodyMedium,
-                                modifier = Modifier.weight(1f)
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold
                             )
                         }
                     }
                 }
 
-                val bottomDockClearance = when {
-                    widescreenMode -> 14.dp
-                    hasFloatingBottomBar -> 92.dp
-                    else -> 16.dp
-                }
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                        .background(
-                            Brush.verticalGradient(
-                                listOf(Color.Transparent, Color.Black.copy(alpha = 0.72f))
-                            )
+                if (!isPlaying) {
+                    SoftLightSurface(
+                        shape = CircleShape,
+                        onDarkMedia = true,
+                        blurRadius = 22.dp,
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .size(64.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.PlayArrow,
+                            contentDescription = "已暂停",
+                            tint = Color.White,
+                            modifier = Modifier.size(36.dp).align(Alignment.Center)
                         )
-                        .navigationBarsPadding()
-                        .padding(start = 14.dp, end = 14.dp, bottom = bottomDockClearance, top = 36.dp)
+                    }
+                }
+
+                if (playError != null) {
+                    CupertinoGlassSurface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = Color.Black.copy(alpha = 0.72f),
+                        modifier = Modifier.align(Alignment.Center).padding(horizontal = 24.dp)
+                    ) {
+                        Text(
+                            text = playError ?: "",
+                            color = Color(0xFFFF6961),
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.padding(12.dp)
+                        )
+                    }
+                }
+
+                AnimatedVisibility(
+                    visible = controls.visible,
+                    enter = fadeIn(),
+                    exit = fadeOut(),
+                    modifier = Modifier.fillMaxSize()
                 ) {
-                    if (!widescreenMode) {
-                        if ((isWidescreenVideo || widescreenMode) && !video.isAlbum) {
-                            SoftLightSurface(
-                                shape = CircleShape,
-                                onDarkMedia = true,
-                                blurRadius = 22.dp,
-                                modifier = Modifier.clickable { setWidescreen(true) }
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
-                                ) {
-                                    Icon(Icons.Default.Fullscreen, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
-                                    Text("全屏观看", color = Color.White, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
-                                }
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        if (!showComments && !clearView) {
+                            val actionPosition = if (tabletPlayer) {
+                                Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(bottom = 64.dp)
+                            } else if (widescreenMode) {
+                                Modifier.align(Alignment.CenterEnd).statusBarsPadding().navigationBarsPadding()
+                            } else {
+                                Modifier.align(Alignment.BottomEnd).navigationBarsPadding()
+                                    .padding(bottom = 92.dp)
                             }
-                        }
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            AsyncImage(
-                                model = CoreManager.imageUrl("dy", video.avatar),
-                                contentDescription = null,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier
-                                    .size(28.dp)
-                                    .clip(CircleShape)
-                                    .border(1.dp, Color.White.copy(alpha = 0.85f), CircleShape)
-                            )
-                            Text(
-                                text = "@${video.author}",
-                                color = Color.White,
-                                fontWeight = FontWeight.Bold,
-                                style = MaterialTheme.typography.titleMedium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        if (video.desc.isNotBlank()) {
-                            Text(
-                                text = video.desc,
-                                color = Color.White.copy(alpha = 0.90f),
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                                style = MaterialTheme.typography.bodySmall
-                            )
-                        }
-                    }
-
-                    val dockMenuActions = buildList {
-                        add(
-                            DockMenuAction(
-                                label = if (localLiked) "已赞" else formatCount((video.likes + if (localLiked) 1 else 0).toLong()),
-                                icon = Icons.Default.Favorite,
-                                active = localLiked,
-                                onClick = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    localLiked = !localLiked
-                                }
-                            )
-                        )
-                        add(
-                            DockMenuAction(
-                                label = if (showDanmaku) "弹幕开" else "弹幕关",
-                                icon = Icons.Default.Subtitles,
-                                active = showDanmaku,
-                                onClick = { showDanmaku = !showDanmaku }
-                            )
-                        )
-                        add(
-                            DockMenuAction(
-                                label = "${speed}x",
-                                icon = Icons.Default.Speed,
-                                active = speed != 1.0f,
-                                onClick = {
-                                    showSpeedPicker = true
-                                    menuExpanded = false
-                                }
-                            )
-                        )
-                        if (!video.isAlbum) {
-                            add(
-                                DockMenuAction(
-                                    label = "-10s",
-                                    icon = Icons.Default.Replay10,
-                                    onClick = { seekToMs = (posMs - 10_000L).coerceAtLeast(0L) }
-                                )
-                            )
-                            add(
-                                DockMenuAction(
-                                    label = "+10s",
-                                    icon = Icons.Default.Forward10,
-                                    onClick = { seekToMs = (posMs + 10_000L).coerceAtMost(durMs.coerceAtLeast(0L)) }
-                                )
-                            )
-                        }
-                        if ((isWidescreenVideo || widescreenMode) && !video.isAlbum) {
-                            add(
-                                DockMenuAction(
-                                    label = if (widescreenMode) "竖屏" else "全屏",
-                                    icon = if (widescreenMode) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
-                                    active = widescreenMode,
-                                    onClick = {
-                                        setWidescreen(!widescreenMode)
-                                        menuExpanded = false
+                            FeedActionsRail(
+                                video = video,
+                                onOpenAuthor = if (video.authorId.isNotBlank() && openAuthor != null) {
+                                    { followRequested -> openAuthor(video, followRequested) }
+                                } else null,
+                                localLiked = localLiked,
+                                onLike = { localLiked = !localLiked },
+                                onComments = { showComments = true },
+                                onShare = shareLink?.let { link ->
+                                    {
+                                        val intent = Intent(Intent.ACTION_SEND).apply {
+                                            type = "text/plain"
+                                            putExtra(Intent.EXTRA_TEXT, link)
+                                        }
+                                        context.startActivity(Intent.createChooser(intent, "分享抖音链接"))
                                     }
-                                )
+                                },
+                                onCollect = if (tabletPlayer && !video.isLive && video.id.isNotBlank()) {
+                                    {
+                                        localCollected = !localCollected
+                                        collections.edit().putBoolean(video.id, localCollected).apply()
+                                    }
+                                } else null,
+                                collected = localCollected,
+                                onListen = if (tabletPlayer && !video.isAlbum) ({ listenOnly = !listenOnly }) else null,
+                                listening = listenOnly,
+                                onMore = if (tabletPlayer) ({ showMore = true }) else null,
+                                modifier = actionPosition.padding(end = 14.dp)
                             )
                         }
                         if (widescreenMode) {
-                            add(
-                                DockMenuAction(
-                                    label = "评论",
-                                    icon = Icons.AutoMirrored.Filled.Comment,
-                                    onClick = {
-                                        showComments = true
-                                        menuExpanded = false
-                                    }
-                                )
+                            GlassIconButton(
+                                Icons.Default.ArrowBackIosNew, "退出全屏", { setWidescreen(false) },
+                                modifier = Modifier.align(Alignment.TopStart).statusBarsPadding().padding(12.dp),
+                                tint = Color.White,
+                                onMedia = true
                             )
                         }
-                    }
 
-                    CompactPlayerDock(
-                        isPlaying = isPlaying,
-                        onTogglePlay = { isPlaying = !isPlaying },
-                        posMs = posMs,
-                        durMs = if (video.isAlbum) 0L else durMs,
-                        onSeek = { seekToMs = it },
-                        menuExpanded = menuExpanded,
-                        onToggleMenu = { menuExpanded = !menuExpanded },
-                        menuActions = dockMenuActions,
-                        rightIcon = if (widescreenMode) Icons.Default.FullscreenExit else Icons.AutoMirrored.Filled.Comment,
-                        rightContentDescription = if (widescreenMode) "退出全屏" else "评论",
-                        onRightClick = {
-                            if (widescreenMode) {
-                                setWidescreen(false)
-                            } else {
-                                showComments = true
+                        if (!showComments || tabletPlayer) {
+                            val bottomClearance = when {
+                                tabletPlayer -> 0.dp
+                                else -> 12.dp
                             }
+                            Column(
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                                    .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.63f))))
+                                    .navigationBarsPadding()
+                                    .padding(
+                                        start = if (tabletPlayer) 10.dp else 14.dp,
+                                        end = if (tabletPlayer) 10.dp else 14.dp,
+                                        bottom = bottomClearance,
+                                        top = 28.dp
+                                    )
+                            ) {
+                                if (!widescreenMode && !clearView) {
+                                    FeedVideoDetails(video, Modifier.padding(end = 56.dp), avatar = false)
+                                }
+                                if (tabletPlayer) {
+                                    DesktopPlaybackBar(
+                                        isPlaying = isPlaying,
+                                        position = posMs,
+                                        duration = if (video.isAlbum || video.isLive) 0 else durMs,
+                                        danmaku = showDanmaku.takeUnless { video.isAlbum || video.isLive },
+                                        speed = speed,
+                                        quality = if (qualities.isEmpty()) null else qualities.getOrNull(selectedQuality - 1)?.name ?: "画质",
+                                        autoNext = autoNext.takeIf { !video.isAlbum && !video.isLive && onSkipNext != null },
+                                        clear = clearView,
+                                        muted = muted,
+                                        zoom = zoom,
+                                        fullscreen = widescreenMode,
+                                        onTogglePlay = { isPlaying = !isPlaying },
+                                        onSeek = { seekToMs = it },
+                                        onToggleDanmaku = { showDanmaku = !showDanmaku },
+                                        onToggleAutoNext = { onAutoNextChanged(!autoNext) },
+                                        onToggleClear = { clearView = !clearView },
+                                        onQuality = { showQualities = true },
+                                        onSpeed = { showSpeedPicker = true },
+                                        onMute = { muted = !muted },
+                                        onZoom = if (settings.stretchVideoToFill) null else ({ zoom = !zoom }),
+                                        onFullscreen = if (video.isAlbum) null else ({ setWidescreen(true) })
+                                    )
+                                } else FeedPlaybackDock(
+                                    isPlaying = isPlaying,
+                                    position = posMs,
+                                    duration = if (video.isAlbum || video.isLive) 0L else durMs,
+                                    showDanmaku = showDanmaku,
+                                    speed = speed,
+                                    fullscreen = widescreenMode,
+                                    onTogglePlay = { isPlaying = !isPlaying },
+                                    onSeek = { seekToMs = it },
+                                    onToggleDanmaku = if (video.isAlbum || video.isLive) null else ({ showDanmaku = !showDanmaku }),
+                                    onSpeed = { showSpeedPicker = true },
+                                    onFullscreen = if (!video.isAlbum && (tabletPlayer || isWidescreenVideo || widescreenMode)) {
+                                        { setWidescreen(!widescreenMode) }
+                                    } else null
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (showSpeedPicker) {
+                    SoftLightOptionOverlay(
+                        title = "选择播放倍速",
+                        options = SPEED_OPTIONS.map { sp -> "${sp}x" to (sp == speed) },
+                        onSelect = { idx ->
+                            speed = SPEED_OPTIONS[idx]
+                            showSpeedPicker = false
                         },
-                        compact = widescreenMode
+                        onDismiss = { showSpeedPicker = false }
+                    )
+                }
+                if (showQualities) {
+                    SoftLightOptionOverlay(
+                        title = "画质",
+                        options = (listOf("默认") + qualities.map { it.name }).mapIndexed { index, name ->
+                            name to (selectedQuality == index)
+                        },
+                        onSelect = {
+                            selectedQuality = it
+                            showQualities = false
+                        },
+                        onDismiss = { showQualities = false }
+                    )
+                }
+                if (showMore) {
+                    val actions = mutableListOf<Pair<String, () -> Unit>>()
+                    onSkipPrevious?.let { actions.add("上一个视频" to it) }
+                    onSkipNext?.let { actions.add("下一个视频" to it) }
+                    if (durMs > 0L && !video.isAlbum && !video.isLive) {
+                        actions.add("后退 10 秒" to { seekToMs = (posMs - 10_000L).coerceAtLeast(0L) })
+                        actions.add("前进 10 秒" to { seekToMs = (posMs + 10_000L).coerceAtMost(durMs) })
+                    }
+                    if (qualities.isNotEmpty()) actions.add("画质" to { showQualities = true })
+                    actions.add("倍速" to { showSpeedPicker = true })
+                    SoftLightOptionOverlay(
+                        title = "更多",
+                        options = actions.map { it.first to false },
+                        onSelect = {
+                            showMore = false
+                            actions[it].second()
+                        },
+                        onDismiss = { showMore = false }
                     )
                 }
             }
-        }
 
-        if (showSpeedPicker) {
-            SoftLightOptionOverlay(
-                title = "选择播放倍速",
-                options = SPEED_OPTIONS.map { sp -> "${sp}x" to (sp == speed) },
-                onSelect = { idx ->
-                    speed = SPEED_OPTIONS[idx]
-                    showSpeedPicker = false
-                },
-                onDismiss = { showSpeedPicker = false }
-            )
+            if (showComments) {
+                CommentsSheet(
+                    title = "评论 (${formatCount(video.comments.toLong())})",
+                    imageSrc = "dy",
+                    loadInitial = { repo.dyComments(video.id, reset = true) },
+                    loadMore = { repo.dyComments(video.id, reset = false) },
+                    loadReplies = { cm, reset, _, cursor ->
+                        val cursorInt = if (reset) 0 else cursor.toIntOrNull() ?: 0
+                        val webVal = runCatching {
+                            DouyinWebBridge.fetchReplies(context, video.id, cm.id, cursorInt)
+                        }.getOrNull()
+                        if (webVal != null && webVal.items.isNotEmpty()) {
+                            webVal
+                        } else {
+                            repo.dyReplies(video.id, cm.id, reset = reset)
+                        }
+                    },
+                    onDismiss = { showComments = false },
+                    overlayPanel = playbackCommentsPanel(
+                        sidePanel = tabletPlayer || widescreenMode,
+                        topClearance = if (tabletPlayer) DesktopHeaderHeight else 0.dp
+                    )
+                )
+            }
         }
-    }
-
-    if (showComments) {
-        CommentsSheet(
-            title = "评论 (${formatCount(video.comments.toLong())})",
-            imageSrc = "dy",
-            loadInitial = { repo.dyComments(video.id, reset = true) },
-            loadMore = { repo.dyComments(video.id, reset = false) },
-            loadReplies = { cm, reset, _, cursor ->
-                val cursorInt = if (reset) 0 else cursor.toIntOrNull() ?: 0
-                val webVal = runCatching {
-                    DouyinWebBridge.fetchReplies(context, video.id, cm.id, cursorInt)
-                }.getOrNull()
-                if (webVal != null && webVal.items.isNotEmpty()) {
-                    webVal
-                } else {
-                    repo.dyReplies(video.id, cm.id, reset = reset)
-                }
-            },
-            onDismiss = { showComments = false }
-        )
     }
 }
+
 
 @Composable
 private fun DouyinVideoCard(
@@ -1201,10 +1240,9 @@ private fun DouyinLivePlayerOverlay(
     onClose: () -> Unit
 ) {
     val c = LocalCupertinoColors.current
-    val activity = LocalContext.current as? Activity
+    val activity = LocalActivity.current
     val scope = rememberCoroutineScope()
     var fullscreen by remember { mutableStateOf(false) }
-    var showControls by remember { mutableStateOf(true) }
     var isPlaying by remember(room.id) { mutableStateOf(true) }
     var proxyUrl by remember(room.id) { mutableStateOf<String?>(null) }
     var routeId by remember(room.id) { mutableStateOf("") }
@@ -1215,6 +1253,7 @@ private fun DouyinLivePlayerOverlay(
     var showQualityPicker by remember(room.id) { mutableStateOf(false) }
     var err by remember(room.id) { mutableStateOf<String?>(null) }
     var reloadTrigger by remember(room.id) { mutableIntStateOf(0) }
+    val liveControls = rememberPlaybackControls(room.id, showQualityPicker)
 
     fun setFullscreen(enabled: Boolean) {
         fullscreen = enabled
@@ -1304,10 +1343,11 @@ private fun DouyinLivePlayerOverlay(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
-            .pointerInput(room.id) {
-                detectTapGestures(
-                    onTap = { showControls = !showControls },
-                    onDoubleTap = { isPlaying = !isPlaying }
+            .observePlaybackControls(liveControls)
+            .pointerInput(room.id, liveControls.autoHide) {
+                detectPlaybackTaps(
+                    liveControls,
+                    onTogglePlayback = { isPlaying = !isPlaying }
                 )
             }
     ) {
@@ -1356,7 +1396,7 @@ private fun DouyinLivePlayerOverlay(
         }
 
         AnimatedVisibility(
-            visible = showControls,
+            visible = liveControls.visible,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier.align(Alignment.TopStart)

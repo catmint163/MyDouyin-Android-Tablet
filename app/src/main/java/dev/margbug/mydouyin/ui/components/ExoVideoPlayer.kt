@@ -22,7 +22,10 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.MediaController
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
@@ -31,6 +34,8 @@ import dev.margbug.mydouyin.player.MediaTrackMeta
 import dev.margbug.mydouyin.player.PlaybackManager
 import kotlinx.coroutines.delay
 import java.util.UUID
+
+internal val LocalStretchVideoToFill = compositionLocalOf { false }
 
 @SuppressLint("InflateParams")
 @OptIn(UnstableApi::class)
@@ -41,12 +46,15 @@ fun ExoVideoPlayer(
     isPlayingRequested: Boolean = true,
     speed: Float = 1.0f,
     repeatMode: Int = Player.REPEAT_MODE_ONE,
-    resizeMode: Int = AspectRatioFrameLayout.RESIZE_MODE_FIT,
+    resizeMode: Int? = null,
     seekToMs: Long? = null,
     initialPositionMs: Long = 0L,
     playbackClock: PlaybackClock? = null,
     mediaMeta: MediaTrackMeta? = null,
     useBackgroundService: Boolean = true,
+    volume: Float = 1f,
+    requestHeaders: Map<String, String> = emptyMap(),
+    streamMimeType: String? = null,
     onPositionUpdate: (posMs: Long, durMs: Long) -> Unit = { _, _ -> },
     onSeekConsumed: () -> Unit = {},
     onVideoSizeChanged: ((width: Int, height: Int) -> Unit)? = null,
@@ -55,10 +63,14 @@ fun ExoVideoPlayer(
     onSkipPrevious: (() -> Unit)? = null,
     onEnded: () -> Unit = {},
     onError: (String) -> Unit = {},
+    backgroundColor: Color = Color.Black,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val displayMode = resizeMode ?: if (LocalStretchVideoToFill.current) {
+        AspectRatioFrameLayout.RESIZE_MODE_FILL
+    } else AspectRatioFrameLayout.RESIZE_MODE_FIT
     var isBuffering by remember { mutableStateOf(false) }
 
     val latestSpeed by rememberUpdatedState(speed)
@@ -69,8 +81,13 @@ fun ExoVideoPlayer(
 
     val ownerId = remember(url) { UUID.randomUUID().toString() }
 
-    val localPlayer = remember(context, useBackgroundService) {
-        if (useBackgroundService) null else ExoPlayer.Builder(context).build()
+    val localPlayer = remember(context, useBackgroundService, requestHeaders) {
+        if (useBackgroundService) null else {
+            val factory = DefaultDataSource.Factory(
+                context, DefaultHttpDataSource.Factory().setDefaultRequestProperties(requestHeaders)
+            )
+            ExoPlayer.Builder(context).setMediaSourceFactory(DefaultMediaSourceFactory(factory)).build()
+        }
     }
     var serviceController by remember(useBackgroundService) {
         mutableStateOf(if (useBackgroundService) PlaybackManager.controllerFlow.value else null)
@@ -83,6 +100,10 @@ fun ExoVideoPlayer(
     }
 
     val activePlayer: Player? = if (useBackgroundService) serviceController else localPlayer
+
+    LaunchedEffect(activePlayer, isActive, volume) {
+        if (isActive) activePlayer?.volume = volume.coerceIn(0f, 1f)
+    }
 
     DisposableEffect(localPlayer) {
         onDispose {
@@ -169,7 +190,7 @@ fun ExoVideoPlayer(
         }
     }
 
-    LaunchedEffect(activePlayer, isActive, url, mediaMeta) {
+    LaunchedEffect(activePlayer, isActive, url, mediaMeta, streamMimeType) {
         val player = activePlayer ?: return@LaunchedEffect
         if (!isActive) return@LaunchedEffect
 
@@ -206,7 +227,9 @@ fun ExoVideoPlayer(
                 player.repeatMode = repeatMode
                 player.setPlaybackSpeed(speed)
                 val itemBuilder = MediaItem.Builder().setUri(url)
-                if (url.substringBefore('?').endsWith(".m3u8", ignoreCase = true)) {
+                if (streamMimeType != null) {
+                    itemBuilder.setMimeType(streamMimeType)
+                } else if (url.substringBefore('?').endsWith(".m3u8", ignoreCase = true)) {
                     itemBuilder.setMimeType(MimeTypes.APPLICATION_M3U8)
                 }
                 val item = itemBuilder.build()
@@ -264,12 +287,12 @@ fun ExoVideoPlayer(
         }
     }
 
-    Box(modifier = modifier.background(Color.Black)) {
+    Box(modifier = modifier.background(backgroundColor)) {
         AndroidView(
             factory = { ctx ->
                 val view = LayoutInflater.from(ctx).inflate(R.layout.view_texture_player, null) as PlayerView
                 view.useController = false
-                view.resizeMode = resizeMode
+                view.resizeMode = displayMode
                 view.keepScreenOn = true
                 view.layoutParams = ViewGroup.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
@@ -279,7 +302,7 @@ fun ExoVideoPlayer(
                 view
             },
             update = { view ->
-                view.resizeMode = resizeMode
+                view.resizeMode = displayMode
                 val desired = if (isActive) activePlayer else null
                 if (view.player !== desired) {
                     view.player = desired

@@ -9,7 +9,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTapGestures
+import dev.margbug.mydouyin.ui.components.detectPlaybackTaps
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -40,7 +40,6 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.media3.common.Player
-import androidx.media3.ui.AspectRatioFrameLayout
 import coil3.compose.AsyncImage
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
@@ -82,7 +81,6 @@ fun HongguoPlayerScreen(
     var speed by remember { mutableFloatStateOf(settings.defaultSpeed) }
     var showDanmaku by remember { mutableStateOf(settings.danmakuEnabled) }
     var widescreenMode by remember { mutableStateOf(false) }
-    var showControls by remember { mutableStateOf(true) }
     var showEpisodesSheet by remember { mutableStateOf(false) }
     var activeCommentEpId by remember { mutableStateOf<String?>(null) }
     var activePageIndex by remember { mutableIntStateOf(0) }
@@ -186,8 +184,6 @@ fun HongguoPlayerScreen(
                             onSelectSpeed = { sp -> speed = sp },
                             showDanmaku = showDanmaku,
                             onToggleDanmaku = { showDanmaku = !showDanmaku },
-                            showControls = showControls,
-                            onToggleControls = { showControls = !showControls },
                             widescreenMode = widescreenMode,
                             onToggleWidescreen = { setWidescreen(!widescreenMode) },
                             playerHaze = playerHaze,
@@ -259,18 +255,18 @@ fun HongguoPlayerScreen(
                     }
                 }
             }
+            val commentEpId = activeCommentEpId
+            if (commentEpId != null) {
+                CommentsSheet(
+                    title = "短剧评论",
+                    imageSrc = "hg",
+                    loadInitial = { repo.hgComments(seriesId, commentEpId, "") },
+                    loadMore = { prev -> repo.hgComments(seriesId, commentEpId, prev.cursor) },
+                    onDismiss = { activeCommentEpId = null },
+                    overlayPanel = playbackCommentsPanel(sidePanel = LocalTabletLayout.current || widescreenMode)
+                )
+            }
         }
-    }
-
-    if (activeCommentEpId != null) {
-        val commentEpId = activeCommentEpId.orEmpty()
-        CommentsSheet(
-            title = "短剧评论",
-            imageSrc = "hg",
-            loadInitial = { repo.hgComments(seriesId, commentEpId, "") },
-            loadMore = { prev -> repo.hgComments(seriesId, commentEpId, prev.cursor) },
-            onDismiss = { activeCommentEpId = null }
-        )
     }
 }
 
@@ -288,8 +284,6 @@ private fun HongguoEpisodePage(
     onSelectSpeed: (Float) -> Unit,
     showDanmaku: Boolean,
     onToggleDanmaku: () -> Unit,
-    showControls: Boolean,
-    onToggleControls: () -> Unit,
     widescreenMode: Boolean,
     onToggleWidescreen: () -> Unit,
     playerHaze: HazeState,
@@ -323,6 +317,7 @@ private fun HongguoEpisodePage(
     var showQualityPicker by remember(episode.id) { mutableStateOf(false) }
     var showSpeedPicker by remember(episode.id) { mutableStateOf(false) }
 
+    val controls = rememberPlaybackControls(episode.id, showQualityPicker || showSpeedPicker || menuExpanded)
     val boostSpeed = if (speed >= 2.0f) 3.0f else 2.0f
     val effectiveSpeed = if (longPressBoosting) boostSpeed else speed
     val isWidescreenVideo = videoWidth > 0 && videoHeight > 0 && (videoWidth.toFloat() / videoHeight.toFloat()) > 1.15f
@@ -392,8 +387,11 @@ private fun HongguoEpisodePage(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
-            .pointerInput(episode.id) {
-                detectTapGestures(
+            .observePlaybackControls(controls)
+            .pointerInput(episode.id, controls.autoHide) {
+                detectPlaybackTaps(
+                    controls,
+                    onTogglePlayback = { isPlaying = !isPlaying },
                     onPress = {
                         try {
                             tryAwaitRelease()
@@ -401,11 +399,6 @@ private fun HongguoEpisodePage(
                             longPressBoosting = false
                         }
                     },
-                    onTap = {
-                        if (showControls) menuExpanded = false
-                        onToggleControls()
-                    },
-                    onDoubleTap = { isPlaying = !isPlaying },
                     onLongPress = {
                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                         longPressBoosting = true
@@ -430,7 +423,6 @@ private fun HongguoEpisodePage(
                     isPlayingRequested = isPlaying,
                     speed = effectiveSpeed,
                     repeatMode = Player.REPEAT_MODE_OFF,
-                    resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT,
                     seekToMs = seekToMs,
                     initialPositionMs = pendingResumeMs,
                     playbackClock = clock,
@@ -535,7 +527,7 @@ private fun HongguoEpisodePage(
 
         // Top HUD (toggles cleanly via showControls in both portrait AND landscape)
         AnimatedVisibility(
-            visible = showControls,
+            visible = controls.visible,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier
@@ -598,7 +590,7 @@ private fun HongguoEpisodePage(
 
         // Floating compact 3-piece dock at bottom (hides completely when showControls == false)
         AnimatedVisibility(
-            visible = showControls,
+            visible = controls.visible,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier

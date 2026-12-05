@@ -38,7 +38,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import dev.margbug.mydouyin.ui.cupertino.SoftLightSurface
+import dev.margbug.mydouyin.ui.cupertino.FloatingGlass
 import dev.margbug.mydouyin.ui.theme.LocalCupertinoColors
 
 data class DockMenuAction(
@@ -90,12 +90,9 @@ fun CompactPlayerDock(
             enter = fadeIn() + slideInVertically { it / 2 },
             exit = fadeOut() + slideOutVertically { it / 2 }
         ) {
-            SoftLightSurface(
+            FloatingGlass(
                 shape = RoundedCornerShape(18.dp),
-                onDarkMedia = true,
-                tintOverride = Color(0xCC16181F),
-                blurRadius = 28.dp,
-                elevation = 10.dp,
+                onMedia = true,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
@@ -149,11 +146,8 @@ fun CompactPlayerDock(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier.fillMaxWidth()
         ) {
-            SoftLightSurface(
-                shape = CircleShape,
-                onDarkMedia = true,
-                blurRadius = 28.dp,
-                elevation = 10.dp,
+            FloatingGlass(
+                onMedia = true,
                 modifier = Modifier
                     .size(dockHeight)
                     .clickable(
@@ -174,15 +168,7 @@ fun CompactPlayerDock(
                 )
             }
 
-            SoftLightSurface(
-                shape = RoundedCornerShape(14.dp),
-                onDarkMedia = true,
-                blurRadius = 28.dp,
-                elevation = 10.dp,
-                modifier = Modifier
-                    .weight(1f)
-                    .height(dockHeight)
-            ) {
+            Box(Modifier.weight(1f).height(dockHeight)) {
                 Column(
                     verticalArrangement = Arrangement.SpaceBetween,
                     modifier = Modifier.fillMaxSize()
@@ -250,11 +236,8 @@ fun CompactPlayerDock(
                 }
             }
 
-            SoftLightSurface(
-                shape = CircleShape,
-                onDarkMedia = true,
-                blurRadius = 28.dp,
-                elevation = 10.dp,
+            FloatingGlass(
+                onMedia = true,
                 modifier = Modifier
                     .size(dockHeight)
                     .clickable(
