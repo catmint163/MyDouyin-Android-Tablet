@@ -124,6 +124,9 @@ pub struct DyVideo {
     pub author: String,
     pub author_id: String,
     pub author_uid: String,
+    pub mix_id: String,
+    pub mix_name: String,
+    pub comment_prompt: String,
     pub play_url: String,
     pub width: i32,
     pub height: i32,
@@ -158,6 +161,7 @@ pub struct DyComment {
     pub place: String,
     pub reply_to: String,
     pub likes: i64,
+    pub liked: bool,
     pub replies: i64,
     pub created_at: i64,
     pub pics: Vec<String>,
@@ -168,6 +172,7 @@ pub struct DyComment {
 pub struct DyUser {
     pub id: String,
     pub uid: String,
+    pub handle: String,
     pub name: String,
     pub signature: String,
     pub avatar: String,
@@ -397,11 +402,11 @@ impl DouyinClient {
         }
 
         let resp = req.send().await.map_err(|e| e.to_string())?;
-        if !resp.status().is_success() {
-            return Err(format!("dy: {} HTTP {}", path, resp.status()));
-        }
         if resp.headers().contains_key("X-Vc-Bdturing-Parameters") {
             return Err("抖音要求先完成验证".to_string());
+        }
+        if !resp.status().is_success() {
+            return Err(format!("dy: {} HTTP {}", path, resp.status()));
         }
         let bytes = resp.bytes().await.map_err(|e| e.to_string())?;
         Ok(bytes.to_vec())
@@ -441,6 +446,67 @@ impl DouyinClient {
         Ok(parse_videos(&list))
     }
 
+    pub async fn emoji_catalog(&self) -> Result<HashMap<String, String>, String> {
+        let response = self.get_json("GET", "/aweme/v1/web/emoji/list", "").await?;
+        Ok(response.get("emoji_list").and_then(Value::as_array).into_iter().flatten()
+            .filter_map(|entry| {
+                let name = entry.get("display_name")?.as_str()?.trim();
+                let image = entry.get("emoji_url").map(first_url)?;
+                (!name.is_empty() && !image.is_empty()).then(|| (name.to_string(), https_url(&image)))
+            }).collect())
+    }
+
+    pub async fn social_feed(&self, section: &str, cursor: i64) -> Result<(Vec<DyVideo>, i64, bool), String> {
+        if !self.has_session() {
+            return Err("请先登录抖音".into());
+        }
+        let (method, path, query) = match section {
+            "following" => ("GET", "/aweme/v1/web/follow/feed/",
+                "level=1&count=20&pull_type=0&aweme_ids=&room_ids=&webcast_sdk_version=170400&webcast_version_code=170400"),
+            "friends" => ("POST", "/aweme/v1/web/familiar/feed/",
+                "level=1&pull_type=0&address_book_access=2&gps_access=2"),
+            _ => return Err("未知抖音栏目".into()),
+        };
+        let response = self.get_json(method, path, &format!("cursor={cursor}&{query}")).await?;
+        let list: Vec<_> = response.get("data").and_then(Value::as_array).into_iter().flatten()
+            .filter_map(|entry| entry.get("aweme").filter(|item| item.is_object()).cloned()).collect();
+        let next = id_field(&response, "cursor").parse::<i64>().unwrap_or(cursor);
+        let more = next != cursor && response.get("has_more").is_some_and(|value| {
+            value.as_bool().unwrap_or_else(|| value.as_i64().unwrap_or(0) != 0)
+        });
+        Ok((parse_videos(&list), next, more))
+    }
+
+    pub async fn followed_live_rooms(&self) -> Result<Vec<DyVideo>, String> {
+        if !self.has_session() {
+            return Err("请先登录抖音".into());
+        }
+        let bytes = self.call("POST", "/webcast/feed/follow_top/",
+            "webcast_sdk_version=170400&webcast_version_code=170400",
+            "follow_session_id=0&need_pinned_info=0&enter_source=homepage_pc_followtop&source_key=web_homepage_follow_top&need_map=1").await?;
+        let response: Value = serde_json::from_slice(&bytes).map_err(|_| "抖音未返回关注直播".to_string())?;
+        if response.get("status_code").and_then(Value::as_i64).unwrap_or(0) != 0 {
+            return Err("抖音暂未返回关注直播".into());
+        }
+        Ok(response.get("data").and_then(Value::as_array).into_iter().flatten().filter_map(|entry| {
+            let raw = entry.get("data")?;
+            let parsed;
+            let data = if let Some(text) = raw.as_str() {
+                parsed = serde_json::from_str::<Value>(text).ok()?;
+                &parsed
+            } else {
+                raw
+            };
+            let mut video = parse_live_room(data, true)?;
+            if let Some(live) = &mut video.live {
+                if live.web_rid.is_empty() {
+                    live.web_rid = id_field(entry, "web_rid");
+                }
+            }
+            Some(video)
+        }).collect())
+    }
+
     pub async fn picks(&self, tab: i32, reset: bool) -> Result<Vec<DyVideo>, String> {
         let n = {
             let mut cur = self.cursors.write();
@@ -451,6 +517,11 @@ impl DouyinClient {
             *entry += 1;
             *entry
         };
+        self.picks_page(tab, n).await
+    }
+
+    pub async fn picks_page(&self, tab: i32, n: i32) -> Result<Vec<DyVideo>, String> {
+        let n = n.max(1);
         let pull = ((n - 1).min(1)) * 2;
         let mut q = format!(
             "module_id=3003101&count=20&refresh_index={}&refer_type=10&pull_type={}&awemePcRecRawData=%7B%22is_client%22%3Afalse%7D",
@@ -564,14 +635,14 @@ impl DouyinClient {
         Ok((items, has_more))
     }
 
-    pub async fn replies(&self, video_id: &str, comment_id: &str, reset: bool) -> Result<(Vec<DyComment>, bool), String> {
+    pub async fn replies(&self, video_id: &str, comment_id: &str, reset: bool, requested_cursor: Option<i32>) -> Result<(Vec<DyComment>, i32, bool), String> {
         let key = format!("{}:{}", video_id, comment_id);
         let cursor = {
             let mut cur = self.cursors.write();
             if reset {
                 cur.replies.insert(key.clone(), 0);
             }
-            *cur.replies.get(&key).unwrap_or(&0)
+            requested_cursor.unwrap_or_else(|| *cur.replies.get(&key).unwrap_or(&0))
         };
         let q = format!(
             "item_id={}&comment_id={}&cut_version=1&cursor={}&count=20&item_type=0&whale_cut_token=&rcFT=",
@@ -593,8 +664,9 @@ impl DouyinClient {
             .cloned()
             .unwrap_or_default();
         let items = parse_comments(&list);
-        let has_more = val.get("has_more").and_then(|v| v.as_i64()).unwrap_or(0) != 0 && !items.is_empty();
-        Ok((items, has_more))
+        let has_more = val.get("has_more").is_some_and(|value|
+            value.as_bool().unwrap_or_else(|| value.as_i64().unwrap_or(0) != 0)) && next_cursor > cursor;
+        Ok((items, next_cursor, has_more))
     }
 
     pub async fn danmaku(&self, video_id: &str, duration_ms: i64) -> Result<Vec<DyDanmaku>, String> {
@@ -677,6 +749,9 @@ impl DouyinClient {
             req = req.header("Cookie", cookie);
         }
         let resp = req.send().await.map_err(|e| e.to_string())?;
+        if resp.headers().contains_key("X-Vc-Bdturing-Parameters") {
+            return Err("抖音要求先完成验证".to_string());
+        }
         if !resp.status().is_success() {
             return Err(format!("dy live HTTP {}", resp.status()));
         }
@@ -685,14 +760,14 @@ impl DouyinClient {
         if sc != 0 {
             return Err(format!("dy live status {}", sc));
         }
-        let rs = val.pointer("/data/room_status").and_then(|v| v.as_i64()).unwrap_or(-1);
-        if rs != 0 {
+        if val.pointer("/data/room_status").and_then(Value::as_i64).is_some_and(|status| status != 0) {
             return Err("主播已下播".to_string());
         }
         let rm = val
             .pointer("/data/data/0")
+            .or_else(|| val.pointer("/data/room"))
             .ok_or_else(|| "missing room data".to_string())?;
-        if rm.get("status").and_then(|v| v.as_i64()).unwrap_or(0) != 2 {
+        if rm.get("status").and_then(Value::as_i64).is_some_and(|status| status != 0 && status != 2) {
             return Err("主播已下播".to_string());
         }
         let mut v = parse_live_room(rm, true).ok_or_else(|| "no playable live stream".to_string())?;
@@ -702,6 +777,54 @@ impl DouyinClient {
             }
         }
         Ok(v)
+    }
+
+    pub async fn live_messages(&self, web_rid: &str, room_id: &str, visitor: &str, cursor: &str, extra: &str) -> Result<Vec<u8>, String> {
+        let cookie = {
+            let session = self.login.read();
+            if !session.has_session {
+                return Err("请通过直播网页接收游客弹幕".into());
+            }
+            session.cookie.clone()
+        };
+        if [web_rid, room_id, visitor].iter().any(|value| value.is_empty() || !value.bytes().all(|b| b.is_ascii_digit())) {
+            return Err("直播间编号无效".into());
+        }
+        let query = {
+            let mut query = form_urlencoded::Serializer::new(String::new());
+            query.extend_pairs([
+                ("aid", "6383"), ("app_name", "douyin_web"), ("live_id", "1"), ("endpoint", "live_pc"),
+                ("room_id", room_id), ("resp_content_type", "protobuf"), ("version_code", "180800"),
+                ("did_rule", "3"), ("device_id", ""), ("user_unique_id", visitor),
+                ("support_wrds", "1"), ("identity", "audience"), ("fetch_rule", "1"),
+                ("need_persist_msg_count", "15"), ("insert_task_id", ""), ("live_reason", ""), ("last_rtt", "0"),
+                ("cursor", cursor), ("internal_ext", extra), ("device_platform", "web"),
+                ("cookie_enabled", "true"), ("screen_width", "1280"), ("screen_height", "820"),
+                ("browser_language", "zh-CN"), ("browser_platform", "Win32"), ("browser_name", "Mozilla"),
+                ("browser_version", DOUYIN_UA.trim_start_matches("Mozilla/")),
+                ("browser_online", "true"), ("tz_name", "Asia/Shanghai"),
+            ]);
+            query.append_pair("msToken", &rand_str(107, TOKEN_CHARS));
+            query.finish()
+        };
+        let signature = self.signer.sign(&query, "");
+        let url = format!("https://live.douyin.com/webcast/im/fetch/?{query}&a_bogus={}", url_enc(&signature));
+        let mut response = self.http.get(url)
+            .header("Cookie", cookie)
+            .header("User-Agent", DOUYIN_UA)
+            .header("Referer", format!("https://live.douyin.com/{web_rid}"))
+            .send().await.map_err(|_| "直播消息请求失败".to_string())?;
+        if !response.status().is_success() || response.headers().contains_key("X-Vc-Bdturing-Parameters") {
+            return Err("抖音直播消息暂不可用".into());
+        }
+        let mut data = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(|_| "直播消息读取失败".to_string())? {
+            if data.len() + chunk.len() > 4 * 1024 * 1024 {
+                return Err("直播消息超过大小限制".into());
+            }
+            data.extend_from_slice(&chunk);
+        }
+        Ok(data)
     }
 
     pub async fn self_profile(&self) -> Result<DyUser, String> {
@@ -724,6 +847,89 @@ impl DouyinClient {
             .await?;
         let u = val.get("user").ok_or_else(|| "user not found".to_string())?;
         Ok(parse_user(u))
+    }
+
+    pub async fn user_posts(&self, sec_uid: &str, cursor: &str, own: bool) -> Result<(Vec<DyVideo>, String, bool), String> {
+        if sec_uid.is_empty() {
+            return Err("缺少抖音用户编号".to_string());
+        }
+        let cursor = cursor.parse::<i64>().unwrap_or(0);
+        let strategy = if own { "" } else { "&publish_video_strategy_type=2" };
+        let query = format!(
+            "sec_user_id={}&max_cursor={cursor}&count=18&locate_query=false&show_live_replay_strategy=1&need_time_list=1&time_list_query=0&whale_cut_token=&cut_version=1{strategy}",
+            url_enc(sec_uid)
+        );
+        let data = self.get_json("GET", "/aweme/v1/web/aweme/post/", &query).await?;
+        let next = id_field(&data, "max_cursor");
+        let has_more = data.get("has_more").is_some_and(|value| {
+            value.as_bool().unwrap_or_else(|| value.as_i64().unwrap_or(0) != 0)
+        }) && !next.is_empty() && next != cursor.to_string();
+        let items = data.get("aweme_list").and_then(Value::as_array).map(|list| parse_videos(list)).unwrap_or_default();
+        Ok((items, next, has_more))
+    }
+
+    pub async fn account_videos(&self, section: &str, sec_uid: &str, cursor: &str) -> Result<(Vec<DyVideo>, String, bool), String> {
+        if !self.has_session() {
+            return Err("请先登录抖音".into());
+        }
+        let cursor = cursor.parse::<i64>().unwrap_or(0).max(0);
+        let (method, path, query, body, list_key, cursor_key) = match section {
+            "liked" => ("GET", "/aweme/v1/web/aweme/favorite/",
+                format!("sec_user_id={}&max_cursor={cursor}&min_cursor=0&whale_cut_token=&cut_version=1&count=18&publish_video_strategy_type=2", url_enc(sec_uid)),
+                String::new(), "aweme_list", "max_cursor"),
+            "collected" => ("POST", "/aweme/v1/web/aweme/listcollection/", "publish_video_strategy_type=2".into(),
+                format!("count=10&cursor={cursor}"), "aweme_list", "cursor"),
+            "history" => ("GET", "/aweme/v1/web/history/read/", format!("max_cursor={cursor}&count=20"),
+                String::new(), "aweme_list", "max_cursor"),
+            "later" => ("GET", "/aweme/v1/web/watchlater/list/", format!("offset={cursor}&list_type=0&operate_type=0"),
+                String::new(), "items", ""),
+            _ => return Err("未知个人主页栏目".into()),
+        };
+        let bytes = self.call(method, path, &query, &body).await?;
+        let data: Value = serde_json::from_slice(&bytes).map_err(|_| "抖音暂未返回该栏目的内容".to_string())?;
+        let status = data.get("status_code").and_then(Value::as_i64).unwrap_or(0);
+        if status != 0 {
+            return Err(format!("抖音暂未开放该栏目（{status}）"));
+        }
+        let list = data.get(list_key).and_then(Value::as_array);
+        let next = if cursor_key.is_empty() {
+            cursor.saturating_add(list.map_or(0, |items| items.len() as i64)).to_string()
+        } else {
+            id_field(&data, cursor_key)
+        };
+        let more = data.get("has_more").is_some_and(|value|
+            value.as_bool().unwrap_or_else(|| value.as_i64().unwrap_or(0) != 0))
+            && !next.is_empty() && next != cursor.to_string();
+        Ok((list.map_or_else(Vec::new, |list| parse_videos(list)), next, more))
+    }
+
+    pub async fn comment_search_prompt(&self, video_id: &str) -> Result<String, String> {
+        let data = self.get_json("GET", "/aweme/v1/web/api/suggest_words/",
+            &format!("business_id=30068&from_group_id={}&count=5", url_enc(video_id))).await?;
+        Ok(data.get("data").and_then(Value::as_array).into_iter().flatten()
+            .find_map(first_suggestion).unwrap_or_default().to_string())
+    }
+
+    pub async fn video_panel_items(&self, section: &str, id: &str, cursor: &str, seen: &str) -> Result<(Vec<DyVideo>, String, bool), String> {
+        let index = cursor.parse::<i64>().unwrap_or(0).max(0);
+        let (path, query) = match section {
+            "mix" => ("/aweme/v1/web/mix/aweme/", format!("mix_id={}&cursor={index}&count=20", url_enc(id))),
+            "related" => ("/aweme/v1/web/aweme/related/", format!(
+                "aweme_id={}&count=20&filterGids={}&awemePcRecRawData=%7B%7D&sub_channel_id=0&refresh_index={}",
+                url_enc(id), url_enc(seen), index.saturating_add(1))),
+            _ => return Err("未知视频栏目".into()),
+        };
+        let data = self.get_json("GET", path, &query).await?;
+        let items = data.get("aweme_list").and_then(Value::as_array)
+            .map_or_else(Vec::new, |list| parse_videos(list));
+        let next = if section == "mix" {
+            id_field(&data, "cursor")
+        } else {
+            index.saturating_add(1).to_string()
+        };
+        let more = data.get("has_more").is_some_and(|v| v.as_bool().unwrap_or_else(|| v.as_i64().unwrap_or(0) != 0))
+            && !next.is_empty() && next != index.to_string() && !items.is_empty() && (section != "related" || index < 9);
+        Ok((items, next, more))
     }
 
     pub async fn fetch_image(&self, url: &str) -> Result<(Vec<u8>, String), String> {
@@ -798,10 +1004,31 @@ fn first_url(v: &Value) -> String {
         .to_string()
 }
 
+fn first_suggestion(entry: &Value) -> Option<&str> {
+    entry.get("words")?.as_array()?.iter()
+        .filter_map(|word| word.get("word")?.as_str().map(str::trim)).find(|word| !word.is_empty())
+}
+
+fn comment_prompt(video: &Value) -> String {
+    let groups = video.pointer("/suggest_words/suggest_words").and_then(Value::as_array);
+    groups.into_iter().flatten().filter_map(|entry| {
+        let priority = if entry.get("scene").and_then(Value::as_str) == Some("comment_top_rec") {
+            2
+        } else if str_field(entry, "hint_text").contains("大家都在搜") {
+            1
+        } else {
+            return None;
+        };
+        first_suggestion(entry).map(|word| (priority, word))
+    }).max_by_key(|(priority, _)| *priority).map_or_else(String::new, |(_, word)| word.to_string())
+}
+
 fn parse_user(u: &Value) -> DyUser {
     DyUser {
         id: str_field(u, "sec_uid"),
         uid: str_field(u, "uid"),
+        handle: ["unique_id", "short_id"].into_iter().map(|key| id_field(u, key))
+            .find(|value| !value.is_empty() && value != "0").unwrap_or_default(),
         name: str_field(u, "nickname"),
         signature: str_field(u, "signature"),
         avatar: u.get("avatar_larger").map(first_url).filter(|s| !s.is_empty()).unwrap_or_else(|| {
@@ -899,6 +1126,9 @@ fn parse_videos(list: &[Value]) -> Vec<DyVideo> {
                         author,
                         author_id,
                         author_uid,
+                        mix_id: aw.get("mix_info").map(|mix| id_field(mix, "mix_id")).unwrap_or_default(),
+                        mix_name: aw.get("mix_info").map(|mix| str_field(mix, "mix_name")).unwrap_or_default(),
+                        comment_prompt: comment_prompt(aw),
                         play_url: String::new(),
                         width: photos.first().map(|p| p.width).unwrap_or(0),
                         height: photos.first().map(|p| p.height).unwrap_or(0),
@@ -938,6 +1168,9 @@ fn parse_videos(list: &[Value]) -> Vec<DyVideo> {
             author,
             author_id,
             author_uid,
+            mix_id: aw.get("mix_info").map(|mix| id_field(mix, "mix_id")).unwrap_or_default(),
+            mix_name: aw.get("mix_info").map(|mix| str_field(mix, "mix_name")).unwrap_or_default(),
+            comment_prompt: comment_prompt(aw),
             play_url,
             width,
             height,
@@ -1117,11 +1350,11 @@ fn parse_live_room(rm: &Value, on_air: bool) -> Option<DyVideo> {
         web_rid = id_field(rm, "web_rid");
     }
     let avatar = owner.get("avatar_thumb").map(first_url).unwrap_or_default();
-    let viewers = rm
-        .pointer("/stats/user_count_str")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
+    let viewers = ["/stats/user_count_str", "/stats/online_user_count", "/user_count", "/stats/user_count"]
+        .into_iter().filter_map(|path| rm.pointer(path))
+        .find_map(|value| value.as_str().map(str::to_owned).or_else(|| value.as_u64().map(|n| n.to_string()))
+            .filter(|text| !text.is_empty()))
+        .unwrap_or_default();
 
     let stream = rm.get("stream_url").unwrap_or(&Value::Null);
     let res_names = stream.get("resolution_name");
@@ -1343,6 +1576,9 @@ fn parse_live_room(rm: &Value, on_air: bool) -> Option<DyVideo> {
         author,
         author_id,
         author_uid: String::new(),
+        mix_id: String::new(),
+        mix_name: String::new(),
+        comment_prompt: String::new(),
         play_url: chosen_hls.clone(),
         width: 0,
         height: 0,
@@ -1396,6 +1632,7 @@ fn parse_comments(list: &[Value]) -> Vec<DyComment> {
             place: str_field(c, "ip_label"),
             reply_to: str_field(c, "reply_to_username"),
             likes: c.get("digg_count").and_then(|v| v.as_i64()).unwrap_or(0),
+            liked: c.get("user_digged").is_some_and(|v| v.as_bool().unwrap_or_else(|| v.as_i64().unwrap_or(0) != 0)),
             replies: c.get("reply_comment_total").and_then(|v| v.as_i64()).unwrap_or(0),
             created_at: c.get("create_time").and_then(|v| v.as_i64()).unwrap_or(0) * 1000,
             pics,

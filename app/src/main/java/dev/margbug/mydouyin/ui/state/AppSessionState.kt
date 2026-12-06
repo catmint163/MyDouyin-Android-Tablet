@@ -22,7 +22,28 @@ import dev.margbug.mydouyin.data.model.HubHistoryItem
 enum class DouyinSubTab(val label: String) {
     RECOMMEND("推荐"),
     PICKS("精选"),
-    LIVE("直播")
+    FOLLOWING("关注"),
+    FRIENDS("朋友"),
+    LIVE("直播"),
+    DRAMA("短剧")
+}
+
+@Stable
+class DouyinSectionState {
+    var items by mutableStateOf<List<DyVideo>>(emptyList())
+    var liveRooms by mutableStateOf<List<DyVideo>>(emptyList())
+    var cursor by mutableStateOf("")
+    var hasMore by mutableStateOf(false)
+    var initialized by mutableStateOf(false)
+    var loading by mutableStateOf(false)
+    var error by mutableStateOf<String?>(null)
+    var revision by mutableIntStateOf(0)
+    val grid = LazyGridState()
+
+    fun refresh() {
+        initialized = false
+        revision++
+    }
 }
 
 enum class HgTab(val label: String) {
@@ -61,6 +82,10 @@ class DouyinSessionState {
     var liveLoading by mutableStateOf(false)
     var liveError by mutableStateOf<String?>(null)
     val liveGridState = LazyGridState()
+    var sectionAccount by mutableStateOf<String?>(null)
+    var following by mutableStateOf(DouyinSectionState())
+    var friends by mutableStateOf(DouyinSectionState())
+    val drama = DouyinSectionState()
 
     var selectedGridVideo by mutableStateOf<DyVideo?>(null)
     var activeLiveRoom by mutableStateOf<DyVideo?>(null)

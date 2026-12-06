@@ -10,6 +10,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Comment
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Favorite
@@ -21,14 +23,14 @@ import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.MoreHoriz
-import androidx.compose.material.icons.filled.VolumeOff
-import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material.icons.filled.CropFree
 import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -52,6 +54,78 @@ import dev.margbug.mydouyin.ui.components.formatRelativeDate
 import dev.margbug.mydouyin.ui.cupertino.FloatingGlass
 import dev.margbug.mydouyin.ui.cupertino.GlassIconButton
 import dev.margbug.mydouyin.ui.theme.LocalCupertinoColors
+
+@Composable
+internal fun LivePlaybackBar(
+    playing: Boolean,
+    viewers: String,
+    danmaku: Boolean,
+    muted: Boolean,
+    fullscreen: Boolean,
+    onPlay: () -> Unit,
+    onDanmaku: () -> Unit,
+    onMute: () -> Unit,
+    onFullscreen: () -> Unit,
+    modifier: Modifier = Modifier,
+    quality: String? = null,
+    onQuality: (() -> Unit)? = null,
+    onShare: (() -> Unit)? = null,
+    interaction: Boolean = false,
+    onInteraction: (() -> Unit)? = null,
+    onEnterRoom: (() -> Unit)? = null,
+) {
+    BoxWithConstraints(modifier.fillMaxWidth()) {
+        val width = maxWidth
+        Row(
+            Modifier.horizontalScroll(rememberScrollState()).widthIn(min = width),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                LiveBarIcon(if (playing) Icons.Default.Pause else Icons.Default.PlayArrow,
+                    if (playing) "暂停直播" else "播放直播", onPlay)
+                Row(Modifier.padding(end = 10.dp), horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.size(6.dp).background(LocalCupertinoColors.current.accent, CircleShape))
+                    Text(if (viewers.isBlank()) "直播中" else "直播中 · $viewers 人在看",
+                        color = Color.White, style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                }
+                if (onEnterRoom != null) {
+                    TextButton(onClick = onEnterRoom,
+                        colors = ButtonDefaults.textButtonColors(contentColor = Color.White)) {
+                        Text("进入直播间")
+                    }
+                }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                LiveBarIcon(Icons.Default.Subtitles, if (danmaku) "关闭直播弹幕" else "打开直播弹幕", onDanmaku, danmaku)
+                if (onInteraction != null) {
+                    LiveBarIcon(Icons.AutoMirrored.Filled.Comment, if (interaction) "关闭直播互动" else "打开直播互动",
+                        onInteraction, interaction)
+                }
+                if (onShare != null) LiveBarIcon(Icons.Default.Share, "分享直播间", onShare)
+                if (quality != null && onQuality != null) {
+                    TextButton(onClick = onQuality,
+                        colors = ButtonDefaults.textButtonColors(contentColor = Color.White)) {
+                        Text(quality, style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+                LiveBarIcon(if (muted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
+                    if (muted) "取消静音" else "静音", onMute)
+                LiveBarIcon(if (fullscreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
+                    if (fullscreen) "退出直播全屏" else "直播全屏", onFullscreen)
+            }
+        }
+    }
+}
+
+@Composable
+private fun LiveBarIcon(icon: ImageVector, label: String, onClick: () -> Unit, selected: Boolean = false) {
+    IconButton(onClick = onClick, modifier = Modifier.size(44.dp)) {
+        Icon(icon, label, tint = if (selected) LocalCupertinoColors.current.accent else Color.White,
+            modifier = Modifier.size(18.dp))
+    }
+}
 
 @Composable
 internal fun DesktopPlaybackBar(
@@ -120,7 +194,7 @@ internal fun DesktopPlaybackBar(
                 if (wideBar && quality != null) DesktopBarText(quality, onQuality)
                 DesktopBarText(if (speed == 1f) "倍速" else "${speed}×", onSpeed)
                 IconButton(onClick = onMute, modifier = Modifier.size(32.dp)) {
-                    Icon(if (muted) Icons.Default.VolumeOff else Icons.Default.VolumeUp,
+                    Icon(if (muted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
                         if (muted) "取消静音" else "静音", Modifier.size(17.dp), tint = Color.White)
                 }
                 if (wideBar && onZoom != null) {
@@ -260,6 +334,7 @@ internal fun FeedActionsRail(
     onListen: (() -> Unit)? = null,
     listening: Boolean = false,
     onMore: (() -> Unit)? = null,
+    liveDanmaku: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     FloatingGlass(modifier, shape = RoundedCornerShape(22.dp), onMedia = true) {
@@ -298,20 +373,25 @@ internal fun FeedActionsRail(
                     }
                 }
             }
-            FeedAction(
-                Icons.Default.Favorite,
-                if (localLiked) "取消本地点赞" else "本地点赞",
-                formatCount(video.likes.toLong() + if (localLiked) 1 else 0),
-                onLike,
-                selected = localLiked
-            )
-            FeedAction(Icons.AutoMirrored.Filled.Comment, "打开评论", formatCount(video.comments.toLong()), onComments)
+            if (video.isLive) {
+                FeedAction(Icons.Default.Subtitles, "切换直播弹幕", "弹幕", onComments, liveDanmaku)
+            } else {
+                FeedAction(
+                    Icons.Default.Favorite,
+                    if (localLiked) "取消本地点赞" else "本地点赞",
+                    formatCount(video.likes.toLong() + if (localLiked) 1 else 0),
+                    onLike,
+                    selected = localLiked
+                )
+                FeedAction(Icons.AutoMirrored.Filled.Comment, "打开评论", formatCount(video.comments.toLong()), onComments)
+            }
             if (onCollect != null) {
                 FeedAction(Icons.Default.Star, if (collected) "取消本地收藏" else "本地收藏",
                     formatCount(video.collects.toLong() + if (collected) 1 else 0), onCollect, collected)
             }
             if (onShare != null) {
-                FeedAction(Icons.Default.Share, "分享抖音链接", formatCount(video.shares.toLong()), onShare)
+                if (video.isLive) FeedAction(Icons.Default.Share, "分享直播间", "分享", onShare)
+                else FeedAction(Icons.Default.Share, "分享抖音链接", formatCount(video.shares.toLong()), onShare)
             }
             if (onListen != null) {
                 FeedAction(Icons.Default.Headphones, "听抖音", if (listening) "收听中" else "听抖音", onListen, listening)

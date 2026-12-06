@@ -52,6 +52,8 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -65,12 +67,15 @@ import dev.margbug.mydouyin.data.AppSettings
 import dev.margbug.mydouyin.data.CoreRepository
 import dev.margbug.mydouyin.data.model.DanmakuItem
 import dev.margbug.mydouyin.data.model.DyQuality
+import dev.margbug.mydouyin.data.model.CommentsResponse
 import dev.margbug.mydouyin.data.model.DyVideo
 import dev.margbug.mydouyin.data.model.HubHistoryItem
 import dev.margbug.mydouyin.player.MediaTrackMeta
 import dev.margbug.mydouyin.ui.components.*
 import dev.margbug.mydouyin.ui.cupertino.CupertinoGlassSurface
 import dev.chrisbanes.haze.HazeState
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import dev.chrisbanes.haze.hazeSource
 import dev.margbug.mydouyin.ui.cupertino.GlassIconButton
 import dev.margbug.mydouyin.ui.cupertino.LocalHazeState
@@ -78,6 +83,7 @@ import dev.margbug.mydouyin.ui.cupertino.SoftLightOptionOverlay
 import dev.margbug.mydouyin.ui.cupertino.SoftLightSurface
 import dev.margbug.mydouyin.ui.cupertino.cupertinoPressScale
 import dev.margbug.mydouyin.ui.state.DouyinSessionState
+import dev.margbug.mydouyin.ui.state.DouyinSectionState
 import dev.margbug.mydouyin.ui.state.DouyinSubTab
 import dev.margbug.mydouyin.ui.theme.LocalCupertinoColors
 import kotlinx.coroutines.delay
@@ -85,11 +91,15 @@ import kotlinx.coroutines.launch
 
 private val SPEED_OPTIONS = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f, 3.0f)
 
+private data class PendingDouyinReply(val request: DouyinReplyRequest, val result: CompletableDeferred<CommentsResponse?>)
+
 @Composable
 fun DouyinScreen(
     repo: CoreRepository,
     settings: AppSettings,
     state: DouyinSessionState,
+    accountKey: String? = null,
+    onLogin: () -> Unit = {},
     refreshSignal: Int = 0,
     isScreenActive: Boolean = true,
     showSubTabs: Boolean = true,
@@ -156,7 +166,7 @@ fun DouyinScreen(
                     }
                     state.liveLoaded = true
                 }
-                .onFailure { state.liveError = it.message }
+                .onFailure { state.liveError = liveFailureMessage(it, "直播列表暂时加载失败，请重试") }
             state.liveLoading = false
         }
     }
@@ -172,8 +182,16 @@ fun DouyinScreen(
         }
     }
 
-    LaunchedEffect(Unit) {
-        if (state.feedVideos.isEmpty()) loadMoreFeed(reset = false)
+    LaunchedEffect(state.activeTab) {
+        if (state.activeTab == DouyinSubTab.RECOMMEND && state.feedVideos.isEmpty()) loadMoreFeed(reset = false)
+    }
+
+    LaunchedEffect(accountKey) {
+        if (state.sectionAccount != accountKey) {
+            state.sectionAccount = accountKey
+            state.following = DouyinSectionState()
+            state.friends = DouyinSectionState()
+        }
     }
 
     LaunchedEffect(state.activeTab, state.selectedPicksTab) {
@@ -204,6 +222,9 @@ fun DouyinScreen(
                     state.liveRooms = emptyList()
                     loadLive(reset = true)
                 }
+                DouyinSubTab.FOLLOWING -> state.following.refresh()
+                DouyinSubTab.FRIENDS -> state.friends.refresh()
+                DouyinSubTab.DRAMA -> state.drama.refresh()
             }
         }
     }
@@ -246,6 +267,24 @@ fun DouyinScreen(
 
     Box(modifier = modifier.fillMaxSize()) {
         when (state.activeTab) {
+            DouyinSubTab.FOLLOWING, DouyinSubTab.FRIENDS, DouyinSubTab.DRAMA -> {
+                val tab = state.activeTab
+                val section = when (tab) {
+                    DouyinSubTab.FOLLOWING -> state.following
+                    DouyinSubTab.FRIENDS -> state.friends
+                    else -> state.drama
+                }
+                DouyinSectionPage(
+                    repo, tab, section,
+                    accountKey = accountKey?.takeIf { state.sectionAccount == it },
+                    onLogin = onLogin,
+                    onOpen = { item ->
+                        if (item.isLive) state.activeLiveRoom = item else state.selectedGridVideo = item
+                    },
+                    modifier = Modifier.padding(top = gridTopPad),
+                    bottomPadding = floatingBottomPad
+                )
+            }
             DouyinSubTab.RECOMMEND -> {
                 DouyinFeedPager(
                     repo = repo,
@@ -539,7 +578,11 @@ private fun DouyinFeedPager(
                 { scope.launch { pagerState.animateScrollToPage(page - 1) } }
             } else null,
             externalWidescreenMode = widescreenMode,
-            onExternalSetWidescreen = { setWidescreen(it) }
+            onExternalSetWidescreen = { setWidescreen(it) },
+            onOpenLiveRoom = if (vid.isLive) ({
+                if (widescreenMode) setWidescreen(false)
+                state.activeLiveRoom = it
+            }) else null
         )
     }
 }
@@ -559,7 +602,8 @@ private fun DouyinVideoPage(
     onSkipPrevious: (() -> Unit)? = null,
     onWidescreenChange: (Boolean) -> Unit = {},
     externalWidescreenMode: Boolean? = null,
-    onExternalSetWidescreen: ((Boolean) -> Unit)? = null
+    onExternalSetWidescreen: ((Boolean) -> Unit)? = null,
+    onOpenLiveRoom: ((DyVideo) -> Unit)? = null
 ) {
     val c = LocalCupertinoColors.current
     val context = LocalContext.current
@@ -573,6 +617,19 @@ private fun DouyinVideoPage(
     var longPressBoosting by remember(video.id) { mutableStateOf(false) }
     var showSpeedPicker by remember(video.id) { mutableStateOf(false) }
     var showDanmaku by remember { mutableStateOf(settings.danmakuEnabled) }
+    var showLiveChat by remember(video.id) { mutableStateOf(settings.danmakuEnabled) }
+    var liveRoomDetails by remember(video.id) { mutableStateOf(video.live) }
+    var liveQualities by remember(video.id) { mutableStateOf(video.qualities) }
+    var selectedLiveQuality by remember(video.id) { mutableStateOf<DyQuality?>(null) }
+    val liveWebRid = liveRoomDetails?.webRid.orEmpty().ifBlank { video.live?.webRid.orEmpty() }
+    if (video.isLive) {
+        RefreshDouyinLiveRoom(repo, liveWebRid, isActive) { refreshed ->
+            refreshed.live?.let { fresh ->
+                liveRoomDetails = fresh.copy(viewers = fresh.viewers.ifBlank { liveRoomDetails?.viewers.orEmpty() })
+            }
+            if (refreshed.qualities.isNotEmpty()) liveQualities = refreshed.qualities
+        }
+    }
     var danmakuList by remember(video.id) { mutableStateOf<List<DanmakuItem>>(emptyList()) }
     var posMs by remember(video.id) { mutableLongStateOf(savedPositionMs) }
     var initialResumeMs by remember(video.id) { mutableLongStateOf(savedPositionMs) }
@@ -584,6 +641,8 @@ private fun DouyinVideoPage(
     var localWidescreenMode by remember(video.id) { mutableStateOf(false) }
     val widescreenMode = externalWidescreenMode ?: localWidescreenMode
     var showComments by remember(video.id) { mutableStateOf(false) }
+    var replyVerification by remember(video.id) { mutableStateOf<PendingDouyinReply?>(null) }
+    var preferWebReplies by remember(video.id) { mutableStateOf(false) }
     var playError by remember(video.id) { mutableStateOf<String?>(null) }
     var localLiked by remember(video.id) { mutableStateOf(false) }
     val collections = remember(context) { context.getSharedPreferences("local_collections", android.content.Context.MODE_PRIVATE) }
@@ -603,13 +662,17 @@ private fun DouyinVideoPage(
     val qualities = remember(video.qualities) {
         video.qualities.filter { it.name.isNotBlank() && it.playUrl.isNotBlank() }.distinctBy { it.name }
     }
-    var selectedQuality by remember(video.id) { mutableIntStateOf(0) }
-    val requestedUrl = qualities.getOrNull(selectedQuality - 1)?.playUrl ?: video.playUrl
+    val onQualityChanged = LocalDouyinQualityChange.current
+    val selectedQuality = selectDouyinQuality(
+        qualities, settings.douyinHighestQuality, settings.douyinPreferredResolution
+    )
+    val requestedUrl = if (video.isLive) selectedLiveQuality?.playUrl ?: video.playUrl
+        else qualities.getOrNull(selectedQuality - 1)?.playUrl ?: video.playUrl
     var loadedUrl by remember(video.id) { mutableStateOf<String?>(null) }
     val tabletPlayer = LocalTabletLayout.current && !widescreenMode
     val mediaHaze = remember { HazeState() }
-    val shareLink = remember(video.id, video.isLive, video.live?.webRid, video.isAlbum) {
-        val id = if (video.isLive) video.live?.webRid.orEmpty() else video.id
+    val shareLink = remember(video.id, video.isLive, liveWebRid, video.isAlbum) {
+        val id = if (video.isLive) liveWebRid else video.id
         if (id.isBlank()) null else Uri.Builder()
             .scheme("https")
             .authority(if (video.isLive) "live.douyin.com" else "www.douyin.com")
@@ -624,7 +687,7 @@ private fun DouyinVideoPage(
     }
 
     val boostSpeed = if (speed >= 2.0f) 3.0f else 2.0f
-    val effectiveSpeed = if (longPressBoosting) boostSpeed else speed
+    val effectiveSpeed = if (video.isLive) 1f else if (longPressBoosting) boostSpeed else speed
     val isWidescreenVideo = videoWidth > 0 && videoHeight > 0 && (videoWidth.toFloat() / videoHeight.toFloat()) > 1.15f
 
     fun setWidescreen(enabled: Boolean) {
@@ -654,9 +717,41 @@ private fun DouyinVideoPage(
         setWidescreen(false)
     }
 
-    LaunchedEffect(showComments) {
-        if (showComments) {
-            DouyinWebBridge.warm(context)
+    suspend fun loadReplies(commentId: String, reset: Boolean, cursor: String): CommentsResponse {
+        val pageCursor = if (reset) 0 else cursor.toIntOrNull() ?: 0
+        if (preferWebReplies) {
+            try {
+                return DouyinWebBridge.fetchRepliesInBackground(context, video.id, commentId, pageCursor)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // The page may need to present verification again.
+            }
+        } else {
+            val native = try {
+                repo.dyReplies(video.id, commentId, pageCursor)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                val message = failure.message.orEmpty()
+                if (listOf("验证", "2483", "403", "401").none { it in message }) throw failure
+                null
+            }
+            if (native != null && !native.guestLimited && (native.items.isNotEmpty() || pageCursor > 0)) return native
+        }
+
+        check(replyVerification == null) { "请先完成当前评论的账号验证" }
+        val result = CompletableDeferred<CommentsResponse?>()
+        val pending = PendingDouyinReply(
+            DouyinReplyRequest(video.id, commentId, pageCursor) { result.complete(it) }, result
+        )
+        replyVerification = pending
+        return try {
+            val page = result.await() ?: error("可重新展开回复以继续验证")
+            preferWebReplies = true
+            page
+        } finally {
+            if (replyVerification === pending) replyVerification = null
         }
     }
 
@@ -683,10 +778,15 @@ private fun DouyinVideoPage(
         ) {
             playError = null
             val playTask = if (video.isLive) {
-                val webRid = video.live?.webRid.orEmpty()
+                val webRid = liveWebRid
                 val hlsFallback = video.live?.hls.orEmpty().ifBlank { video.playUrl }
                 runCatching {
-                    val res = repo.dyLivePlay(webRid, hlsFallback)
+                    val override = selectedLiveQuality
+                    val res = repo.dyLivePlay(webRid, override?.playUrl ?: hlsFallback, forceDirect = override != null)
+                    res.video?.live?.let { fresh ->
+                        liveRoomDetails = fresh.copy(viewers = fresh.viewers.ifBlank { liveRoomDetails?.viewers.orEmpty() })
+                    }
+                    res.video?.qualities?.takeIf { it.isNotEmpty() }?.let { liveQualities = it }
                     res.routeId to res.proxyUrl
                 }
             } else {
@@ -698,7 +798,7 @@ private fun DouyinVideoPage(
             playTask
                 .onSuccess { (rid, url) ->
                     val previousRoute = routeId
-                    initialResumeMs = posMs
+                    initialResumeMs = if (video.isLive) 0L else posMs
                     loadedUrl = requestedUrl
                     routeId = rid
                     proxyUrl = url
@@ -715,7 +815,7 @@ private fun DouyinVideoPage(
                         )
                     )
                 }
-                .onFailure { playError = it.message }
+                .onFailure { playError = if (video.isLive) liveFailureMessage(it, "直播暂时无法播放") else it.message }
         }
         if (isActive && danmakuList.isEmpty() && !video.isAlbum && !video.isLive) {
             runCatching { repo.dyDanmaku(video.id, video.durationMs.coerceAtLeast(30_000L)) }
@@ -742,7 +842,7 @@ private fun DouyinVideoPage(
                                 }
                             },
                             onLongPress = {
-                                if (!video.isAlbum) {
+                                if (!video.isAlbum && !video.isLive) {
                                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                     longPressBoosting = true
                                 }
@@ -830,12 +930,12 @@ private fun DouyinVideoPage(
                                 backgroundColor = Color.Transparent,
                                 volume = if (muted) 0f else 1f,
                                 seekToMs = seekToMs,
-                                initialPositionMs = initialResumeMs,
+                                initialPositionMs = if (video.isLive) 0L else initialResumeMs,
                                 playbackClock = clock,
                                 mediaMeta = trackMeta,
                                 onPositionUpdate = { p, d ->
                                     posMs = p
-                                    if (p > 0L) onSavePosition(p)
+                                    if (!video.isLive && p > 0L) onSavePosition(p)
                                     if (d > 0) durMs = d
                                 },
                                 onSeekConsumed = { seekToMs = null },
@@ -880,6 +980,25 @@ private fun DouyinVideoPage(
                                 widescreenMode -> Modifier.padding(top = 24.dp, bottom = 72.dp)
                                 else -> Modifier.statusBarsPadding().padding(top = 104.dp, bottom = 180.dp)
                             }
+                        )
+                    }
+                }
+
+                if (isActive && video.isLive && showLiveChat && !clearView && !listenOnly) {
+                    BoxWithConstraints(Modifier.matchParentSize().statusBarsPadding()) {
+                        val fitVideo = !settings.stretchVideoToFill && !zoom && videoWidth > 0 && videoHeight > 0
+                        val aspect = if (fitVideo) videoWidth.toFloat() / videoHeight else 0f
+                        val pictureWidth = if (fitVideo) minOf(maxWidth, maxHeight * aspect) else maxWidth
+                        val letterboxTop = if (fitVideo) ((maxHeight - maxWidth / aspect) / 2).coerceAtLeast(0.dp) else 0.dp
+                        val header = when {
+                            widescreenMode -> 18.dp
+                            tabletPlayer -> DesktopHeaderHeight + 8.dp
+                            else -> 102.dp
+                        }
+                        DouyinLiveChat(
+                            repo, liveWebRid, liveRoomDetails?.roomId.orEmpty(),
+                            Modifier.align(Alignment.TopCenter).width(pictureWidth)
+                                .padding(top = maxOf(header, letterboxTop + 8.dp))
                         )
                     }
                 }
@@ -969,7 +1088,9 @@ private fun DouyinVideoPage(
                                 } else null,
                                 localLiked = localLiked,
                                 onLike = { localLiked = !localLiked },
-                                onComments = { showComments = true },
+                                onComments = {
+                                    if (video.isLive) showLiveChat = !showLiveChat else showComments = true
+                                },
                                 onShare = shareLink?.let { link ->
                                     {
                                         val intent = Intent(Intent.ACTION_SEND).apply {
@@ -989,6 +1110,7 @@ private fun DouyinVideoPage(
                                 onListen = if (tabletPlayer && !video.isAlbum) ({ listenOnly = !listenOnly }) else null,
                                 listening = listenOnly,
                                 onMore = if (tabletPlayer) ({ showMore = true }) else null,
+                                liveDanmaku = showLiveChat,
                                 modifier = actionPosition.padding(end = 14.dp)
                             )
                         }
@@ -1021,7 +1143,26 @@ private fun DouyinVideoPage(
                                 if (!widescreenMode && !clearView) {
                                     FeedVideoDetails(video, Modifier.padding(end = 56.dp), avatar = false)
                                 }
-                                if (tabletPlayer) {
+                                if (video.isLive) {
+                                    LivePlaybackBar(
+                                        playing = isPlaying,
+                                        viewers = liveRoomDetails?.viewers.orEmpty(),
+                                        danmaku = showLiveChat,
+                                        muted = muted,
+                                        fullscreen = widescreenMode,
+                                        onPlay = { isPlaying = !isPlaying },
+                                        onDanmaku = { showLiveChat = !showLiveChat },
+                                        onMute = { muted = !muted },
+                                        onFullscreen = { setWidescreen(!widescreenMode) },
+                                        quality = if (liveQualities.size > 1) {
+                                            selectedLiveQuality?.name ?: liveRoomDetails?.defaultQuality.orEmpty().ifBlank { "画质" }
+                                        } else null,
+                                        onQuality = { showQualities = true },
+                                        onEnterRoom = onOpenLiveRoom?.takeIf { liveWebRid.isNotBlank() && !widescreenMode }?.let { open ->
+                                            { open(video.copy(live = liveRoomDetails, qualities = liveQualities)) }
+                                        }
+                                    )
+                                } else if (tabletPlayer) {
                                     DesktopPlaybackBar(
                                         isPlaying = isPlaying,
                                         position = posMs,
@@ -1077,13 +1218,16 @@ private fun DouyinVideoPage(
                     )
                 }
                 if (showQualities) {
+                    val liveSelected = selectedLiveQuality?.name ?: liveRoomDetails?.defaultQuality.orEmpty()
                     SoftLightOptionOverlay(
                         title = "画质",
-                        options = (listOf("默认") + qualities.map { it.name }).mapIndexed { index, name ->
+                        options = if (video.isLive) liveQualities.map { it.name to (it.name == liveSelected) }
+                            else (listOf("默认") + qualities.map { it.name }).mapIndexed { index, name ->
                             name to (selectedQuality == index)
                         },
                         onSelect = {
-                            selectedQuality = it
+                            if (video.isLive) selectedLiveQuality = liveQualities.getOrNull(it)
+                            else onQualityChanged(qualities.getOrNull(it - 1)?.resolution() ?: 0)
                             showQualities = false
                         },
                         onDismiss = { showQualities = false }
@@ -1097,8 +1241,11 @@ private fun DouyinVideoPage(
                         actions.add("后退 10 秒" to { seekToMs = (posMs - 10_000L).coerceAtLeast(0L) })
                         actions.add("前进 10 秒" to { seekToMs = (posMs + 10_000L).coerceAtMost(durMs) })
                     }
-                    if (qualities.isNotEmpty()) actions.add("画质" to { showQualities = true })
-                    actions.add("倍速" to { showSpeedPicker = true })
+                    if (video.isLive && liveQualities.size > 1 || !video.isLive && qualities.isNotEmpty()) {
+                        actions.add("画质" to { showQualities = true })
+                    }
+                    if (!video.isLive) actions.add("倍速" to { showSpeedPicker = true })
+                    if (video.isLive) actions.add((if (clearView) "关闭清屏" else "清屏") to { clearView = !clearView })
                     SoftLightOptionOverlay(
                         title = "更多",
                         options = actions.map { it.first to false },
@@ -1112,22 +1259,10 @@ private fun DouyinVideoPage(
             }
 
             if (showComments) {
-                CommentsSheet(
-                    title = "评论 (${formatCount(video.comments.toLong())})",
-                    imageSrc = "dy",
-                    loadInitial = { repo.dyComments(video.id, reset = true) },
-                    loadMore = { repo.dyComments(video.id, reset = false) },
-                    loadReplies = { cm, reset, _, cursor ->
-                        val cursorInt = if (reset) 0 else cursor.toIntOrNull() ?: 0
-                        val webVal = runCatching {
-                            DouyinWebBridge.fetchReplies(context, video.id, cm.id, cursorInt)
-                        }.getOrNull()
-                        if (webVal != null && webVal.items.isNotEmpty()) {
-                            webVal
-                        } else {
-                            repo.dyReplies(video.id, cm.id, reset = reset)
-                        }
-                    },
+                DouyinCommentPanel(
+                    repo = repo,
+                    video = video,
+                    loadReplies = ::loadReplies,
                     onDismiss = { showComments = false },
                     overlayPanel = playbackCommentsPanel(
                         sidePanel = tabletPlayer || widescreenMode,
@@ -1137,11 +1272,24 @@ private fun DouyinVideoPage(
             }
         }
     }
+    replyVerification?.let { pending ->
+        Dialog(
+            onDismissRequest = { pending.result.complete(null) },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            DouyinLoginScreen(
+                repo = repo,
+                replyRequest = pending.request,
+                onLoginSuccess = {},
+                onBack = { pending.result.complete(null) }
+            )
+        }
+    }
 }
 
 
 @Composable
-private fun DouyinVideoCard(
+internal fun DouyinVideoCard(
     item: DyVideo,
     badge: String? = null,
     onClick: () -> Unit
@@ -1200,7 +1348,7 @@ private fun DouyinVideoCard(
 }
 
 @Composable
-private fun DouyinFullScreenSinglePlayer(
+internal fun DouyinFullScreenSinglePlayer(
     repo: CoreRepository,
     settings: AppSettings,
     video: DyVideo,
@@ -1241,12 +1389,21 @@ private fun DouyinLivePlayerOverlay(
 ) {
     val c = LocalCupertinoColors.current
     val activity = LocalActivity.current
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var fullscreen by remember { mutableStateOf(false) }
     var isPlaying by remember(room.id) { mutableStateOf(true) }
     var proxyUrl by remember(room.id) { mutableStateOf<String?>(null) }
     var routeId by remember(room.id) { mutableStateOf("") }
     var liveQualities by remember(room.id) { mutableStateOf<List<DyQuality>>(room.qualities) }
+    var roomMetadata by remember(room.id) { mutableStateOf(room) }
+    var chatEnabled by remember(room.id) { mutableStateOf(true) }
+    val webRid = roomMetadata.live?.webRid.orEmpty().ifBlank { room.live?.webRid.orEmpty() }
+    val roomId = roomMetadata.live?.roomId.orEmpty().ifBlank { room.live?.roomId.orEmpty() }
+    val messages = rememberDouyinLiveSession(repo, webRid, roomId)
+    val openAuthor = LocalOpenDouyinAuthor.current
+    var interactionOpen by remember(room.id) { mutableStateOf(true) }
+    var muted by remember(room.id) { mutableStateOf(false) }
     var activeQuality by remember(room.id) {
         mutableStateOf(room.live?.defaultQuality.orEmpty().ifBlank { room.qualities.firstOrNull()?.name.orEmpty() })
     }
@@ -1287,7 +1444,7 @@ private fun DouyinLivePlayerOverlay(
                     proxyUrl = res.proxyUrl
                     isPlaying = true
                 }
-                .onFailure { err = it.message }
+                .onFailure { err = liveFailureMessage(it, "该档画质暂时无法播放") }
         }
     }
 
@@ -1328,6 +1485,7 @@ private fun DouyinLivePlayerOverlay(
                 routeId = res.routeId
                 proxyUrl = res.proxyUrl
                 val qs = res.video?.qualities.orEmpty()
+                res.video?.let { roomMetadata = it }
                 if (qs.isNotEmpty()) {
                     liveQualities = qs
                 }
@@ -1336,140 +1494,183 @@ private fun DouyinLivePlayerOverlay(
                     activeQuality = defQ
                 }
             }
-            .onFailure { err = it.message }
+            .onFailure { err = liveFailureMessage(it, "直播暂时无法播放，请重试") }
     }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color.Black)
-            .observePlaybackControls(liveControls)
-            .pointerInput(room.id, liveControls.autoHide) {
-                detectPlaybackTaps(
-                    liveControls,
-                    onTogglePlayback = { isPlaying = !isPlaying }
-                )
-            }
-    ) {
-        if (proxyUrl != null) {
-            ExoVideoPlayer(
-                url = proxyUrl,
-                isActive = true,
-                isPlayingRequested = isPlaying,
-                repeatMode = Player.REPEAT_MODE_OFF,
-                mediaMeta = MediaTrackMeta(
-                    id = room.id,
-                    title = room.desc.ifBlank { "${room.author} 直播中" },
-                    artist = room.author,
-                    sourceLabel = "抖音直播",
-                    artworkUrl = CoreManager.imageUrl("dy", room.cover.ifBlank { room.poster }).orEmpty()
-                ),
-                onIsPlayingChanged = { isPlaying = it },
-                onError = { err = it },
-                modifier = Modifier.fillMaxSize()
-            )
-        } else {
-            AsyncImage(
-                model = CoreManager.imageUrl("dy", room.cover.ifBlank { room.poster }),
-                contentDescription = room.desc,
-                contentScale = ContentScale.Fit,
-                modifier = Modifier.fillMaxSize()
-            )
-            if (err == null) {
-                Box(modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.35f)))
-                CircularProgressIndicator(color = Color.White, modifier = Modifier.align(Alignment.Center))
+    RefreshDouyinLiveRoom(repo, webRid, active = true) { refreshed ->
+        val fresh = refreshed.live
+        roomMetadata = refreshed.copy(live = fresh?.copy(
+            viewers = fresh.viewers.ifBlank { roomMetadata.live?.viewers.orEmpty() }
+        ) ?: roomMetadata.live)
+        if (refreshed.qualities.isNotEmpty()) liveQualities = refreshed.qualities
+    }
+
+    Column(Modifier.fillMaxSize().background(c.background)
+        .then(if (fullscreen) Modifier else Modifier.safeDrawingPadding().imePadding())) {
+        if (!fullscreen) {
+            Row(Modifier.fillMaxWidth().padding(end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = onClose) { Icon(Icons.Default.ArrowBackIosNew, "返回") }
+                Text("直播", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Text(roomMetadata.desc.ifBlank { room.desc }, Modifier.padding(start = 14.dp),
+                    color = c.secondaryLabel, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
-
-        if (!isPlaying && err == null && proxyUrl != null) {
-            SoftLightSurface(
-                shape = CircleShape,
-                onDarkMedia = true,
-                blurRadius = 22.dp,
+        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()
+            .padding(horizontal = if (fullscreen) 0.dp else 8.dp)) {
+            val showInteraction = interactionOpen && !fullscreen
+            val sidePanel = maxWidth >= 620.dp && maxWidth > maxHeight
+            val panelWidth = (maxWidth * 0.27f).coerceIn(236.dp, 365.dp)
+            val panelHeight = maxHeight * 0.42f
+            val playerWidth = if (showInteraction && sidePanel) maxWidth - panelWidth - 10.dp else maxWidth
+            val playerHeight = if (showInteraction && !sidePanel) maxHeight - panelHeight - 8.dp else maxHeight
+            Box(
                 modifier = Modifier
-                    .align(Alignment.Center)
-                    .size(64.dp)
-                    .clickable { isPlaying = true }
+                    .width(playerWidth).height(playerHeight)
+                    .background(Color.Black)
+                    .observePlaybackControls(liveControls)
+                    .pointerInput(room.id, liveControls.autoHide) {
+                        detectPlaybackTaps(
+                            liveControls,
+                            onTogglePlayback = { isPlaying = !isPlaying }
+                        )
+                    }
             ) {
-                Icon(Icons.Default.PlayArrow, contentDescription = "播放", tint = Color.White, modifier = Modifier.size(36.dp).align(Alignment.Center))
-            }
-        }
+                if (proxyUrl != null) {
+                    ExoVideoPlayer(
+                        url = proxyUrl,
+                        isActive = true,
+                        isPlayingRequested = isPlaying,
+                        volume = if (muted) 0f else 1f,
+                        repeatMode = Player.REPEAT_MODE_OFF,
+                        mediaMeta = MediaTrackMeta(
+                            id = room.id,
+                            title = room.desc.ifBlank { "${room.author} 直播中" },
+                            artist = room.author,
+                            sourceLabel = "抖音直播",
+                            artworkUrl = CoreManager.imageUrl("dy", room.cover.ifBlank { room.poster }).orEmpty()
+                        ),
+                        onIsPlayingChanged = { isPlaying = it },
+                        onError = { err = it },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    AsyncImage(
+                        model = CoreManager.imageUrl("dy", room.cover.ifBlank { room.poster }),
+                        contentDescription = room.desc,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    if (err == null) {
+                        Box(modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.35f)))
+                        CircularProgressIndicator(color = Color.White, modifier = Modifier.align(Alignment.Center))
+                    }
+                }
 
-        AnimatedVisibility(
-            visible = liveControls.visible,
-            enter = fadeIn(),
-            exit = fadeOut(),
-            modifier = Modifier.align(Alignment.TopStart)
-        ) {
-            SoftLightSurface(
-                shape = RoundedCornerShape(22.dp),
-                onDarkMedia = true,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .statusBarsPadding()
-                    .padding(horizontal = 12.dp, vertical = 8.dp)
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
-                ) {
-                    IconButton(onClick = { if (fullscreen) setFullscreen(false) else onClose() }) {
-                        Icon(Icons.Default.ArrowBackIosNew, contentDescription = "返回", tint = Color.White)
+                if (!isPlaying && err == null && proxyUrl != null) {
+                    SoftLightSurface(
+                        shape = CircleShape,
+                        onDarkMedia = true,
+                        blurRadius = 22.dp,
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .size(64.dp)
+                            .clickable { isPlaying = true }
+                    ) {
+                        Icon(Icons.Default.PlayArrow, contentDescription = "播放", tint = Color.White, modifier = Modifier.size(36.dp).align(Alignment.Center))
                     }
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(room.author, color = Color.White, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(room.desc, color = Color.White.copy(alpha = 0.8f), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
-                    }
-                    if (liveQualities.size > 1) {
-                        TextButton(onClick = { showQualityPicker = true }) {
-                            Text(
-                                text = activeQuality.ifBlank { "画质" },
-                                color = Color.White,
-                                style = MaterialTheme.typography.labelLarge
-                            )
+                }
+
+                if (chatEnabled) LiveDanmakuOverlay(messages,
+                    Modifier.align(Alignment.TopStart).fillMaxWidth().height(118.dp))
+
+                if (liveControls.visible || !fullscreen) {
+                    Column(
+                        Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                            .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.78f))))
+                            .padding(start = 6.dp, end = 6.dp, top = 14.dp)
+                    ) {
+                        if (!fullscreen) {
+                            val canOpenAuthor = roomMetadata.authorId.isNotBlank() && openAuthor != null
+                            Row(
+                                Modifier.padding(start = 8.dp).clip(CircleShape)
+                                    .then(if (canOpenAuthor) Modifier.clickable { openAuthor?.invoke(roomMetadata, false) } else Modifier)
+                                    .padding(end = 8.dp, top = 3.dp, bottom = 3.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                if (roomMetadata.avatar.isNotBlank()) {
+                                    AsyncImage(CoreManager.imageUrl("dy", roomMetadata.avatar), "主播主页",
+                                        Modifier.size(29.dp).clip(CircleShape).border(1.dp, Color.White.copy(alpha = 0.7f), CircleShape),
+                                        contentScale = ContentScale.Crop)
+                                }
+                                Text("@${roomMetadata.author.ifBlank { room.author }}", color = Color.White,
+                                    style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
                         }
-                    }
-                    IconButton(onClick = { setFullscreen(!fullscreen) }) {
-                        Icon(
-                            imageVector = if (fullscreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
-                            contentDescription = "横屏切换",
-                            tint = Color.White
+                        LivePlaybackBar(
+                            playing = isPlaying,
+                            viewers = roomMetadata.live?.viewers.orEmpty().ifBlank { room.live?.viewers.orEmpty() },
+                            danmaku = chatEnabled,
+                            muted = muted,
+                            fullscreen = fullscreen,
+                            onPlay = { isPlaying = !isPlaying; liveControls.reveal() },
+                            onDanmaku = { chatEnabled = !chatEnabled },
+                            onMute = { muted = !muted },
+                            onFullscreen = { setFullscreen(!fullscreen) },
+                            quality = activeQuality.ifBlank { "画质" }.takeIf { liveQualities.size > 1 },
+                            onQuality = { showQualityPicker = true },
+                            interaction = interactionOpen,
+                            onInteraction = if (fullscreen) null else ({ interactionOpen = !interactionOpen }),
+                            onShare = if (webRid.isBlank()) null else ({
+                                val link = Uri.Builder().scheme("https").authority("live.douyin.com").appendPath(webRid).build()
+                                val intent = Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(Intent.EXTRA_TEXT, link.toString())
+                                }
+                                context.startActivity(Intent.createChooser(intent, "分享抖音直播间"))
+                            })
                         )
                     }
                 }
-            }
-        }
 
-        if (showQualityPicker && liveQualities.isNotEmpty()) {
-            SoftLightOptionOverlay(
-                title = "选择直播清晰度",
-                options = liveQualities.map { q -> q.name to (q.name == activeQuality) },
-                onSelect = { idx ->
-                    val next = liveQualities[idx]
-                    showQualityPicker = false
-                    if (next.name != activeQuality) {
-                        switchLiveQuality(next)
-                    }
-                },
-                onDismiss = { showQualityPicker = false }
-            )
-        }
-
-        if (err != null) {
-            SoftLightSurface(
-                shape = RoundedCornerShape(16.dp),
-                onDarkMedia = true,
-                modifier = Modifier.align(Alignment.Center).padding(24.dp)
-            ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(16.dp)) {
-                    Text(err ?: "", color = Color(0xFFFF6961), style = MaterialTheme.typography.bodySmall)
-                    Spacer(Modifier.height(10.dp))
-                    Button(
-                        onClick = { reloadTrigger++ },
-                        shape = RoundedCornerShape(14.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = c.accent)
-                    ) { Text("重试") }
+                if (showQualityPicker && liveQualities.isNotEmpty()) {
+                    SoftLightOptionOverlay(
+                        title = "选择直播清晰度",
+                        options = liveQualities.map { q -> q.name to (q.name == activeQuality) },
+                        onSelect = { idx ->
+                            val next = liveQualities[idx]
+                            showQualityPicker = false
+                            if (next.name != activeQuality) {
+                                switchLiveQuality(next)
+                            }
+                        },
+                        onDismiss = { showQualityPicker = false }
+                    )
                 }
+
+                if (err != null) {
+                    SoftLightSurface(
+                        shape = RoundedCornerShape(16.dp),
+                        onDarkMedia = true,
+                        modifier = Modifier.align(Alignment.Center).padding(24.dp)
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(16.dp)) {
+                            Text(err ?: "", color = Color(0xFFFF6961), style = MaterialTheme.typography.bodySmall)
+                            Spacer(Modifier.height(10.dp))
+                            Button(
+                                onClick = { reloadTrigger++ },
+                                shape = RoundedCornerShape(14.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = c.accent)
+                            ) { Text("重试") }
+                        }
+                    }
+                }
+            }
+            if (showInteraction) {
+                LiveInteractionPanel(messages, roomId, webRid, onClose = { interactionOpen = false },
+                    modifier = if (sidePanel) Modifier.align(Alignment.TopEnd).width(panelWidth).fillMaxHeight()
+                        else Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(panelHeight))
             }
         }
     }

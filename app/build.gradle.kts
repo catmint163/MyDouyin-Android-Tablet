@@ -80,6 +80,7 @@ dependencies {
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.androidx.activity.compose)
+    implementation("androidx.webkit:webkit:1.12.1")
 
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.ui)

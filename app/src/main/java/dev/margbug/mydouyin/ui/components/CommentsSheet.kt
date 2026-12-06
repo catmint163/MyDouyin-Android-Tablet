@@ -1,8 +1,8 @@
 package dev.margbug.mydouyin.ui.components
 
+import android.webkit.WebView
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -14,11 +14,17 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
@@ -33,6 +39,9 @@ import dev.margbug.mydouyin.ui.theme.LocalCupertinoColors
 import dev.margbug.mydouyin.ui.theme.forPlaybackOverlay
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import dev.margbug.mydouyin.core.DouyinCommentLoginRequired
+import dev.margbug.mydouyin.core.DouyinReplyVerification
+import dev.margbug.mydouyin.core.DouyinCommentUnconfirmed
 
 private data class ReplyState(
     val items: List<UnifiedComment> = emptyList(),
@@ -44,6 +53,21 @@ private data class ReplyState(
     val error: String? = null,
     val emptyHint: String? = null
 )
+
+internal data class CommentInteractions(
+    val author: String,
+    val onLike: suspend (UnifiedComment, Boolean, Boolean) -> Unit,
+    val onSend: suspend (String, UnifiedComment?, UnifiedComment?, WebView?) -> UnifiedComment?,
+    val onAuthorize: ((CommentAuthorization, CommentReplyRetry?, () -> Unit) -> Unit)? = null
+)
+
+internal typealias CommentReplyRetry = suspend (WebView) -> Unit
+
+internal enum class CommentAuthorization { LOGIN, VERIFY, CHECK }
+
+private data class CommentReplyTarget(val root: UnifiedComment, val reply: UnifiedComment? = null) {
+    val name: String get() = (reply ?: root).author.ifBlank { "评论者" }
+}
 
 @Composable
 internal fun BoxScope.playbackCommentsPanel(sidePanel: Boolean, topClearance: Dp = 0.dp): Modifier {
@@ -72,7 +96,11 @@ internal fun CommentsSheet(
     overlayPanel: Modifier,
     showHeader: Boolean = true,
     paginationCursor: ((CommentsResponse) -> String)? = null,
-    onLogin: (() -> Unit)? = null
+    onLogin: (() -> Unit)? = null,
+    interactions: CommentInteractions? = null,
+    navigation: (@Composable RowScope.() -> Unit)? = null,
+    commentBanner: (@Composable () -> Unit)? = null,
+    alternateContent: (@Composable () -> Unit)? = null
 ) {
     val overlayColors = LocalCupertinoColors.current.forPlaybackOverlay()
     val scope = rememberCoroutineScope()
@@ -85,6 +113,16 @@ internal fun CommentsSheet(
     val replyStates = remember { mutableStateMapOf<String, ReplyState>() }
     val requestedCursors = remember { mutableSetOf<String>() }
     val listState = rememberLazyListState()
+    val likeChanges = remember { mutableStateMapOf<String, Pair<Boolean, Long>>() }
+    val liking = remember { mutableStateMapOf<String, Boolean>() }
+    val postedReplies = remember { mutableStateMapOf<String, List<UnifiedComment>>() }
+    var draft by remember { mutableStateOf("") }
+    var target by remember { mutableStateOf<CommentReplyTarget?>(null) }
+    var sending by remember { mutableStateOf(false) }
+    var actionMessage by remember { mutableStateOf("") }
+    var authorization by remember { mutableStateOf<CommentAuthorization?>(null) }
+    var unconfirmed by remember { mutableStateOf(false) }
+    val composerFocus = remember { FocusRequester() }
     val nearEnd by remember {
         derivedStateOf {
             val layout = listState.layoutInfo
@@ -147,7 +185,8 @@ internal fun CommentsSheet(
         scope.launch {
             runCatching { loader(comment, reset, targetPage, targetCursor) }
                 .onSuccess { res ->
-                    val merged = if (reset) res.items else prev.items + res.items
+                    val merged = ((if (reset) emptyList() else prev.items) + res.items +
+                        postedReplies[key].orEmpty()).distinctBy { it.id.ifBlank { it.rpid.toString() } }
                     val hint = when {
                         merged.isEmpty() && res.guestLimited -> "未登录状态，暂无法展开更多回复"
                         merged.isEmpty() -> "暂无回复数据"
@@ -174,6 +213,109 @@ internal fun CommentsSheet(
         }
     }
 
+    fun reportAction(error: Exception) {
+        authorization = when (error) {
+            is DouyinCommentLoginRequired -> CommentAuthorization.LOGIN
+            is DouyinReplyVerification -> CommentAuthorization.VERIFY
+            is DouyinCommentUnconfirmed -> CommentAuthorization.CHECK
+            else -> null
+        }
+        unconfirmed = error is DouyinCommentUnconfirmed
+        actionMessage = error.message.orEmpty().ifBlank { "抖音暂时无法完成操作" }
+    }
+
+    fun rendered(comment: UnifiedComment): UnifiedComment = likeChanges[comment.id]?.let { (liked, count) ->
+        comment.copy(liked = liked, likes = count)
+    } ?: comment
+
+    fun toggleLike(comment: UnifiedComment, reply: Boolean) {
+        val actions = interactions ?: return
+        if (comment.id.isBlank() || liking[comment.id] == true) return
+        val current = rendered(comment)
+        liking[comment.id] = true
+        scope.launch {
+            actionMessage = ""
+            authorization = null
+            unconfirmed = false
+            try {
+                actions.onLike(current, reply, !current.liked)
+                likeChanges[comment.id] = !current.liked to (current.likes + if (current.liked) -1 else 1).coerceAtLeast(0)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                reportAction(error)
+            } finally {
+                liking.remove(comment.id)
+            }
+        }
+    }
+
+    suspend fun submit(text: String, destination: CommentReplyTarget?, browser: WebView? = null) {
+        val actions = checkNotNull(interactions)
+        val posted = actions.onSend(text, destination?.root, destination?.reply, browser)
+        draft = ""
+        target = null
+        if (posted != null && destination == null) {
+            items = (listOf(posted) + items).distinctBy { it.id }
+            listState.requestScrollToItem(0)
+        } else if (posted != null && destination != null) {
+            val root = destination.root.id
+            postedReplies[root] = postedReplies[root].orEmpty() + posted
+            val thread = replyStates[root]
+            if (thread?.items?.isNotEmpty() == true) {
+                replyStates[root] = thread.copy(expanded = true, items = (thread.items + posted).distinctBy { it.id })
+            } else if (destination.root.replies == 0L) {
+                replyStates[root] = ReplyState(items = listOf(posted), expanded = true)
+            }
+            items = items.map { if (it.id == root) it.copy(replies = it.replies + 1) else it }
+        }
+        actionMessage = if (posted == null) "已提交，可刷新评论区查看" else "已发送"
+        authorization = null
+        unconfirmed = false
+    }
+
+    fun send() {
+        val actions = interactions ?: return
+        val text = draft.trim()
+        if (text.isEmpty() || sending) return
+        val destination = target
+        actionMessage = ""
+        authorization = null
+        unconfirmed = false
+        val openReplyPage = actions.onAuthorize
+        if (destination != null && openReplyPage != null) {
+            val sendOnPage: CommentReplyRetry = { browser ->
+                check(draft.trim() == text && target == destination && !sending) { "回复内容已变化，请返回评论区重新发送" }
+                sending = true
+                try {
+                    submit(text, destination, browser)
+                } catch (cancelled: CancellationException) {
+                    reportAction(DouyinCommentUnconfirmed())
+                    throw cancelled
+                } catch (failure: Exception) {
+                    reportAction(failure)
+                    throw failure
+                } finally {
+                    sending = false
+                }
+            }
+            openReplyPage(CommentAuthorization.VERIFY, sendOnPage) {}
+            return
+        }
+        sending = true
+        scope.launch {
+            try {
+                submit(text, destination)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                reportAction(error)
+            } finally {
+                sending = false
+            }
+        }
+    }
+
     LaunchedEffect(Unit) { fetchInitial() }
     LaunchedEffect(page, nearEnd, moreError, loadingMore) {
         val current = page
@@ -184,7 +326,7 @@ internal fun CommentsSheet(
 
     BackHandler(onBack = onDismiss)
     FloatingGlass(
-        modifier = overlayPanel.pointerInput(Unit) {
+        modifier = overlayPanel.imePadding().pointerInput(Unit) {
             awaitPointerEventScope { while (true) awaitPointerEvent() }
         },
         shape = RoundedCornerShape(26.dp),
@@ -203,21 +345,27 @@ internal fun CommentsSheet(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = c.label)
+                    if (navigation == null) {
+                        Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = c.label)
+                    } else navigation()
                     FloatingGlass(Modifier.size(38.dp), onMedia = true) {
                         IconButton(onClick = onDismiss, modifier = Modifier.matchParentSize()) {
                             Icon(Icons.Default.Close, contentDescription = "关闭评论", tint = c.label)
                         }
                     }
                 }
+                if (alternateContent != null) {
+                    Box(Modifier.weight(1f).fillMaxWidth()) { alternateContent() }
+                } else {
+                commentBanner?.invoke()
                 when {
                     loading -> {
-                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                             CircularProgressIndicator(color = c.accent)
                         }
                     }
                     error != null && items.isEmpty() -> {
-                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                             Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 Text(text = error ?: "加载评论失败", color = c.systemRed)
                                 Button(
@@ -229,7 +377,7 @@ internal fun CommentsSheet(
                         }
                     }
                     items.isEmpty() && page?.hasMore != true -> {
-                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                 Text(
                                     text = if (page?.guestLimited == true) "登录后可查看更多评论" else "暂无评论",
@@ -254,9 +402,9 @@ internal fun CommentsSheet(
                             ) { _, item ->
                                 val key = item.id.ifBlank { "${item.rpid}_${item.createdAt}" }
                                 CommentRow(
-                                    comment = item,
+                                    comment = rendered(item),
                                     imageSrc = imageSrc,
-                                    replyState = replyStates[key],
+                                    replyState = replyStates[key]?.let { thread -> thread.copy(items = thread.items.map(::rendered)) },
                                     canExpandReplies = loadReplies != null && item.replies > 0,
                                     onToggleExpand = {
                                         val st = replyStates[key]
@@ -269,7 +417,13 @@ internal fun CommentsSheet(
                                         }
                                     },
                                     onLoadMoreReplies = { fetchReplies(item, reset = false) },
-                                    onRetryReplies = { fetchReplies(item, reset = true) }
+                                    onRetryReplies = { fetchReplies(item, reset = replyStates[key]?.items.isNullOrEmpty()) },
+                                    onLike = if (interactions == null) null else ({ comment, reply -> toggleLike(comment, reply) }),
+                                    isLiking = { liking[it.id] == true },
+                                    onReply = if (interactions == null) null else ({ reply ->
+                                        target = CommentReplyTarget(item, reply)
+                                        composerFocus.requestFocus()
+                                    })
                                 )
                             }
                             val currentPage = page
@@ -309,6 +463,28 @@ internal fun CommentsSheet(
                         }
                     }
                 }
+                if (interactions != null) {
+                    if (actionMessage.isNotBlank()) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(actionMessage, Modifier.weight(1f), color = c.secondaryLabel, style = MaterialTheme.typography.labelSmall)
+                            if (unconfirmed) TextButton(onClick = {
+                                val root = target?.root
+                                if (root == null) fetchInitial() else fetchReplies(root, reset = true)
+                            }) { Text(if (target == null) "刷新评论" else "刷新本楼回复") }
+                            val reason = authorization
+                            if (reason != null && target == null && interactions.onAuthorize != null) TextButton(onClick = {
+                                interactions.onAuthorize.invoke(reason, null) {
+                                    authorization = null
+                                    actionMessage = if (unconfirmed) "授权已就绪，请刷新确认上次结果后再操作"
+                                        else "授权已就绪，请手动重试原操作"
+                                }
+                            }) { Text("检查授权") }
+                        }
+                    }
+                    CommentComposer(draft, target?.name, interactions.author, sending, composerFocus,
+                        onChange = { draft = it }, onClearTarget = { target = null }, onSend = ::send)
+                }
+                }
             }
         }
     }
@@ -322,7 +498,10 @@ private fun CommentRow(
     canExpandReplies: Boolean,
     onToggleExpand: () -> Unit,
     onLoadMoreReplies: () -> Unit,
-    onRetryReplies: () -> Unit
+    onRetryReplies: () -> Unit,
+    onLike: ((UnifiedComment, Boolean) -> Unit)?,
+    isLiking: (UnifiedComment) -> Boolean,
+    onReply: ((UnifiedComment?) -> Unit)?
 ) {
     val c = LocalCupertinoColors.current
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -368,18 +547,7 @@ private fun CommentRow(
             }
             if (comment.pics.isNotEmpty()) {
                 Spacer(Modifier.height(6.dp))
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(comment.pics) { pic ->
-                        AsyncImage(
-                            model = CoreManager.imageUrl(imageSrc, pic),
-                            contentDescription = null,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .size(76.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                        )
-                    }
-                }
+                CommentPictures(comment.pics, imageSrc, 76.dp)
             }
             Spacer(Modifier.height(5.dp))
             Row(
@@ -391,12 +559,11 @@ private fun CommentRow(
                     style = MaterialTheme.typography.labelSmall,
                     color = c.tertiaryLabel
                 )
-                Text(
-                    text = "赞 ${formatCount(comment.likes)}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = c.secondaryLabel
-                )
-                if (canExpandReplies) {
+                Spacer(Modifier.weight(1f))
+                CommentActions(comment, onReply?.let { { it(null) } },
+                    onLike?.let { { it(comment, false) } }, isLiking(comment))
+            }
+            if (canExpandReplies) {
                     val expanded = replyState?.expanded == true && !replyState.loading && replyState.items.isNotEmpty()
                     Text(
                         text = if (expanded) "收起回复" else "展开 ${comment.replies} 条回复",
@@ -408,19 +575,21 @@ private fun CommentRow(
                             .clickable(onClick = onToggleExpand)
                             .padding(horizontal = 6.dp, vertical = 2.dp)
                     )
-                }
             }
 
             if (replyState != null && replyState.expanded) {
                 Spacer(Modifier.height(8.dp))
                 Column(
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(11.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(c.secondaryBackground.copy(alpha = 0.65f))
-                        .border(0.5.dp, c.separator, RoundedCornerShape(12.dp))
-                        .padding(horizontal = 10.dp, vertical = 8.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(c.label.copy(alpha = 0.045f))
+                        .drawBehind {
+                            drawLine(c.label.copy(alpha = 0.20f), Offset(1.dp.toPx(), 6.dp.toPx()),
+                                Offset(1.dp.toPx(), size.height - 6.dp.toPx()), 1.dp.toPx())
+                        }
+                        .padding(start = 9.dp, end = 6.dp, top = 9.dp, bottom = 9.dp)
                 ) {
                     if (replyState.items.isNotEmpty()) {
                         replyState.items.forEach { rep ->
@@ -429,29 +598,26 @@ private fun CommentRow(
                                     model = CoreManager.imageUrl(imageSrc, rep.avatar),
                                     contentDescription = null,
                                     contentScale = ContentScale.Crop,
-                                    modifier = Modifier.size(22.dp).clip(CircleShape)
+                                    modifier = Modifier.size(24.dp).clip(CircleShape)
                                 )
-                                Column(modifier = Modifier.weight(1f)) {
-                                    val repBody = if (rep.replyTo.isNotBlank()) {
-                                        "${rep.author} 回复 @${rep.replyTo}：${rep.text}"
-                                    } else {
-                                        "${rep.author}：${rep.text}"
-                                    }
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                     Text(
-                                        text = repBody,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = c.label
+                                        text = if (rep.replyTo.isNotBlank()) "${rep.author} 回复 @${rep.replyTo}" else rep.author.ifBlank { "匿名用户" },
+                                        style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Medium,
+                                        color = c.secondaryLabel
                                     )
+                                    if (rep.text.isNotBlank()) Text(rep.text, style = MaterialTheme.typography.bodySmall, color = c.label)
+                                    CommentPictures(rep.pics, imageSrc)
                                     val meta = buildString {
                                         append(formatRelativeDate(rep.createdAt))
                                         if (rep.place.isNotBlank()) append(" · ${rep.place}")
-                                        if (rep.likes > 0) append(" · 赞 ${formatCount(rep.likes)}")
                                     }
-                                    Text(
-                                        text = meta,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = c.tertiaryLabel
-                                    )
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(meta, Modifier.weight(1f), style = MaterialTheme.typography.labelSmall,
+                                            color = c.tertiaryLabel)
+                                        CommentActions(rep, onReply?.let { { it(rep) } },
+                                            onLike?.let { { it(rep, true) } }, isLiking(rep))
+                                    }
                                 }
                             }
                         }
@@ -512,5 +678,63 @@ private fun CommentRow(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun CommentPictures(pics: List<String>, imageSrc: String, size: Dp = 70.dp) {
+    if (pics.isEmpty()) return
+    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        items(pics) { pic ->
+            AsyncImage(CoreManager.imageUrl(imageSrc, pic), null,
+                Modifier.size(size).clip(RoundedCornerShape(8.dp)), contentScale = ContentScale.Crop)
+        }
+    }
+}
+
+@Composable
+private fun CommentActions(comment: UnifiedComment, onReply: (() -> Unit)?, onLike: (() -> Unit)?, busy: Boolean) {
+    val colors = LocalCupertinoColors.current
+    if (onReply != null) Text("回复", Modifier.clip(CircleShape).clickable(onClick = onReply)
+        .padding(horizontal = 7.dp, vertical = 6.dp), style = MaterialTheme.typography.labelSmall, color = colors.secondaryLabel)
+    if (onLike == null) {
+        if (comment.likes > 0) Text("赞 ${formatCount(comment.likes)}", color = colors.secondaryLabel,
+            style = MaterialTheme.typography.labelSmall)
+    } else {
+        val tint = if (comment.liked) colors.accent else colors.secondaryLabel
+        Row(Modifier.clip(CircleShape).clickable(enabled = !busy && comment.id.isNotBlank(), onClick = onLike)
+            .padding(horizontal = 6.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+            Icon(if (comment.liked) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                if (comment.liked) "取消点赞" else "点赞", Modifier.size(14.dp), tint = tint)
+            Text(formatCount(comment.likes), color = tint, style = MaterialTheme.typography.labelSmall)
+        }
+    }
+}
+
+@Composable
+private fun CommentComposer(
+    draft: String, target: String?, author: String, sending: Boolean, focus: FocusRequester,
+    onChange: (String) -> Unit, onClearTarget: () -> Unit, onSend: () -> Unit
+) {
+    val c = LocalCupertinoColors.current
+    HorizontalDivider(color = c.separator)
+    if (target != null) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text("回复 @$target", Modifier.weight(1f), style = MaterialTheme.typography.labelMedium, color = c.systemBlue)
+        IconButton(onClick = onClearTarget, enabled = !sending, modifier = Modifier.size(32.dp)) {
+            Icon(Icons.Default.Close, "取消回复", Modifier.size(15.dp), tint = c.secondaryLabel)
+        }
+    }
+    Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        OutlinedTextField(draft, onChange, Modifier.weight(1f).focusRequester(focus), enabled = !sending,
+            maxLines = 3, shape = RoundedCornerShape(17.dp),
+            placeholder = { Text(if (target != null) "输入回复…" else if (author.isBlank()) "写评论…" else "评论 @$author",
+                maxLines = 1, style = MaterialTheme.typography.bodySmall, color = c.secondaryLabel) },
+            textStyle = MaterialTheme.typography.bodySmall.copy(color = c.label),
+            colors = OutlinedTextFieldDefaults.colors(
+                unfocusedBorderColor = c.separator, focusedBorderColor = c.systemBlue,
+                cursorColor = c.systemBlue))
+        TextButton(onClick = onSend, enabled = draft.isNotBlank() && !sending) { Text(if (sending) "发送中" else "发送") }
     }
 }

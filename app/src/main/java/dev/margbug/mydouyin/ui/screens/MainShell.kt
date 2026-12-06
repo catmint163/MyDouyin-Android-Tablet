@@ -11,6 +11,9 @@ import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.LiveTv
+import androidx.compose.material.icons.filled.PersonAdd
+import androidx.compose.material.icons.filled.Group
+import androidx.compose.material.icons.filled.SmartDisplay
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.TrackChanges
 import androidx.compose.material.icons.filled.Settings
@@ -20,6 +23,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
@@ -64,7 +68,8 @@ private sealed interface OverlayRoute {
     data object None : OverlayRoute
     data object DouyinLogin : OverlayRoute
     data class Account(val mode: AppMode, val account: SourceAccount) : OverlayRoute
-    data class DouyinAuthor(val video: DyVideo, val followRequested: Boolean) : OverlayRoute
+    data class DouyinAuthor(val video: DyVideo, val followRequested: Boolean, val own: Boolean = false) : OverlayRoute
+    data class DouyinAuthorVideo(val video: DyVideo, val author: DouyinAuthor) : OverlayRoute
     data class HongguoPlayer(val seriesId: String, val episodeIndex: Int) : OverlayRoute
     data class BiliPlayer(val bvid: String, val cid: Long) : OverlayRoute
     data class PlatformPlayer(val card: PlatformCard, val returnTo: OverlayRoute = None) : OverlayRoute
@@ -78,6 +83,7 @@ fun MainShell(
     val coreState by CoreManager.state.collectAsState()
     val settings by settingsStore.settings.collectAsState()
     val sessionState = remember { AppSessionState() }
+    val profileState = rememberSaveableStateHolder()
 
     var activeMode by remember { mutableStateOf(AppMode.DOUYIN) }
     var rootTab by remember { mutableStateOf(RootTab.HOME) }
@@ -126,6 +132,12 @@ fun MainShell(
     val tabletLayout = configuration.screenWidthDp >= 800 &&
         configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
     fun openDouyinVideoInFeed(v: DyVideo) {
+        if (v.isLive) {
+            activeMode = AppMode.DOUYIN
+            rootTab = RootTab.HOME
+            sessionState.douyin.activeLiveRoom = v
+            return
+        }
         val current = sessionState.douyin.feedVideos
         sessionState.douyin.feedVideos = listOf(v) + current.filterNot { it.id == v.id }
         sessionState.douyin.feedPageIndex = 0
@@ -137,14 +149,25 @@ fun MainShell(
     }
 
     val desktopTabs = buildList {
+        if (activeMode == AppMode.DOUYIN) {
+            add(Triple(CupertinoTabItem("历史", Icons.Default.History), rootTab == RootTab.HISTORY, { rootTab = RootTab.HISTORY }))
+        }
         add(Triple(CupertinoTabItem("引力场", Icons.Default.TrackChanges), rootTab == RootTab.SEARCH, { rootTab = RootTab.SEARCH }))
-        add(Triple(CupertinoTabItem("历史", Icons.Default.History), rootTab == RootTab.HISTORY, { rootTab = RootTab.HISTORY }))
+        if (activeMode != AppMode.DOUYIN) {
+            add(Triple(CupertinoTabItem("历史", Icons.Default.History), rootTab == RootTab.HISTORY, { rootTab = RootTab.HISTORY }))
+        }
         when (activeMode) {
             AppMode.DOUYIN -> {
-                val icons = listOf(Icons.Default.Explore, Icons.Default.AutoAwesome, Icons.Default.LiveTv)
-                val entries = listOf(DouyinSubTab.PICKS, DouyinSubTab.RECOMMEND, DouyinSubTab.LIVE)
-                entries.forEachIndexed { index, tab ->
-                    add(Triple(CupertinoTabItem(tab.label, icons[index]), rootTab == RootTab.HOME && sessionState.douyin.activeTab == tab, {
+                val entries = listOf(
+                    DouyinSubTab.PICKS to Icons.Default.Explore,
+                    DouyinSubTab.RECOMMEND to Icons.Default.AutoAwesome,
+                    DouyinSubTab.FOLLOWING to Icons.Default.PersonAdd,
+                    DouyinSubTab.FRIENDS to Icons.Default.Group,
+                    DouyinSubTab.LIVE to Icons.Default.LiveTv,
+                    DouyinSubTab.DRAMA to Icons.Default.SmartDisplay
+                )
+                entries.forEach { (tab, icon) ->
+                    add(Triple(CupertinoTabItem(tab.label, icon), rootTab == RootTab.HOME && sessionState.douyin.activeTab == tab, {
                         if (rootTab == RootTab.HOME && sessionState.douyin.activeTab == tab) dyRefreshSignal++
                         sessionState.douyin.activeTab = tab
                         rootTab = RootTab.HOME
@@ -179,7 +202,11 @@ fun MainShell(
 
     BackHandler(enabled = overlay != OverlayRoute.None || rootTab != RootTab.HOME) {
         if (overlay != OverlayRoute.None) {
-            overlay = (overlay as? OverlayRoute.PlatformPlayer)?.returnTo ?: OverlayRoute.None
+            overlay = when (val current = overlay) {
+                is OverlayRoute.PlatformPlayer -> current.returnTo
+                is OverlayRoute.DouyinAuthorVideo -> current.author
+                else -> OverlayRoute.None
+            }
         } else {
             rootTab = RootTab.HOME
         }
@@ -216,10 +243,28 @@ fun MainShell(
             LocalOnDarkMedia provides isDarkMediaBackdrop,
             LocalAutoHidePlaybackControls provides settings.autoHidePlaybackControls,
             LocalStretchVideoToFill provides settings.stretchVideoToFill,
+            LocalDouyinQualityChange provides { resolution ->
+                settingsStore.update {
+                    it.copy(douyinHighestQuality = false, douyinPreferredResolution = resolution)
+                }
+            },
             LocalFeedPlaybackControls provides registerFeedControls,
             LocalOpenDouyinAuthor provides { video, followRequested ->
                 overlay = OverlayRoute.DouyinAuthor(video, followRequested)
             },
+            LocalOpenDouyinPanelVideo provides { video ->
+                overlay = OverlayRoute.None
+                sessionState.douyin.selectedGridVideo = null
+                openDouyinVideoInFeed(video)
+            },
+            LocalOpenDouyinPanelSearch provides { keyword ->
+                overlay = OverlayRoute.None
+                activeMode = AppMode.DOUYIN
+                sessionState.search.query = keyword
+                rootTab = RootTab.SEARCH
+                searchSubmitRequest++
+            },
+            LocalDouyinCommentAccountSynced provides { accountRevision++ },
             LocalTabletLayout provides tabletLayout,
             LocalDensity provides interfaceDensity
         ) {
@@ -277,11 +322,21 @@ fun MainShell(
                                     })
                                 }
                             )
-                            is OverlayRoute.DouyinAuthor -> DouyinAuthorScreen(
-                                repo = repo,
-                                video = ov.video,
-                                followRequested = ov.followRequested,
-                                onBack = { overlay = OverlayRoute.None }
+                            is OverlayRoute.DouyinAuthor -> profileState.SaveableStateProvider(
+                                if (ov.own) "douyin-self:${ov.video.authorId}" else "douyin-author"
+                            ) {
+                                DouyinAuthorScreen(
+                                    repo = repo,
+                                    video = ov.video,
+                                    followRequested = ov.followRequested,
+                                    own = ov.own,
+                                    onPlay = { overlay = OverlayRoute.DouyinAuthorVideo(it, ov) },
+                                    onSwitchAccount = { overlay = OverlayRoute.DouyinLogin },
+                                    onBack = { overlay = OverlayRoute.None }
+                                )
+                            }
+                            is OverlayRoute.DouyinAuthorVideo -> DouyinFullScreenSinglePlayer(
+                                repo = repo, settings = settings, video = ov.video, onClose = { overlay = ov.author }
                             )
                             is OverlayRoute.HongguoPlayer -> HongguoPlayerScreen(
                                 repo = repo,
@@ -335,6 +390,8 @@ fun MainShell(
                                                         repo = repo,
                                                         settings = settings,
                                                         state = sessionState.douyin,
+                                                        accountKey = account?.let { it.profile?.lastPathSegment ?: it.name },
+                                                        onLogin = { overlay = OverlayRoute.DouyinLogin },
                                                         refreshSignal = dyRefreshSignal,
                                                         isScreenActive = (rootTab == RootTab.HOME && activeMode == AppMode.DOUYIN && overlay == OverlayRoute.None),
                                                         showSubTabs = false,
@@ -456,6 +513,12 @@ fun MainShell(
                                                     val signedIn = account
                                                     when {
                                                         activeMode == AppMode.TVBOX -> managingSubscriptions = true
+                                                        activeMode == AppMode.DOUYIN && signedIn?.profile?.lastPathSegment != null -> {
+                                                            overlay = OverlayRoute.DouyinAuthor(
+                                                                DyVideo(author = signedIn.name, authorId = signedIn.profile.lastPathSegment.orEmpty()),
+                                                                followRequested = false, own = true
+                                                            )
+                                                        }
                                                         signedIn != null -> overlay = OverlayRoute.Account(activeMode, signedIn)
                                                         activeMode == AppMode.DOUYIN -> overlay = OverlayRoute.DouyinLogin
                                                         else -> loginMode = activeMode
@@ -479,7 +542,7 @@ fun MainShell(
                                             tabs = desktopTabs.map { it.first },
                                             selectedIndex = desktopTabs.indexOfFirst { it.second },
                                             onSelect = { desktopTabs[it].third() },
-                                            dividerAfter = setOf(1),
+                                            dividerAfter = if (activeMode == AppMode.DOUYIN) setOf(0, 3, 5) else setOf(1),
                                             modifier = Modifier.align(Alignment.CenterStart)
                                                 .statusBarsPadding().navigationBarsPadding().padding(start = 10.dp)
                                                 .then(navigationInput)

@@ -3,7 +3,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use axum::extract::{Query, Request, State};
-use axum::http::StatusCode;
+use axum::http::{header, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, get, post};
@@ -138,16 +138,24 @@ fn build_router(state: AppState) -> Router {
         // Douyin
         .route("/api/dy/feed", get(handle_dy_feed))
         .route("/api/dy/picks", get(handle_dy_picks))
+        .route("/api/dy/emoji", get(handle_dy_emoji))
+        .route("/api/dy/social", get(handle_dy_social))
+        .route("/api/dy/live/following", get(handle_dy_followed_live))
         .route("/api/dy/search", get(handle_dy_search))
         .route("/api/dy/hot", get(handle_dy_hot))
         .route("/api/dy/video", get(handle_dy_video))
         .route("/api/dy/play", post(handle_dy_play))
         .route("/api/dy/comments", get(handle_dy_comments))
+        .route("/api/dy/comments/prompt", get(handle_dy_comment_prompt))
+        .route("/api/dy/video/panel", get(handle_dy_video_panel))
         .route("/api/dy/replies", get(handle_dy_replies))
         .route("/api/dy/danmaku", get(handle_dy_danmaku))
         .route("/api/dy/live/list", get(handle_dy_live_list))
+        .route("/api/dy/live/room", get(handle_dy_live_room))
+        .route("/api/dy/live/messages", get(handle_dy_live_messages))
         .route("/api/dy/live/play", post(handle_dy_live_play))
         .route("/api/dy/user", get(handle_dy_user))
+        .route("/api/dy/user/posts", get(handle_dy_user_posts))
         .route("/api/dy/self", get(handle_dy_self))
         .route("/api/dy/cookies", post(handle_dy_cookies))
         // Bilibili
@@ -292,12 +300,48 @@ struct DyPicksQuery {
     tab: i32,
     #[serde(default)]
     reset: String,
+    page: Option<i32>,
 }
 
 async fn handle_dy_picks(State(st): State<AppState>, Query(q): Query<DyPicksQuery>) -> Response {
-    match st.dy.picks(q.tab, q.reset == "1").await {
+    let page = match q.page {
+        Some(page) => st.dy.picks_page(q.tab, page).await,
+        None => st.dy.picks(q.tab, q.reset == "1").await,
+    };
+    match page {
         Ok(items) => Json(json!({ "tabs": dy_tabs(), "items": items })).into_response(),
         Err(e) => err_json(StatusCode::BAD_GATEWAY, e),
+    }
+}
+
+async fn handle_dy_emoji(State(st): State<AppState>) -> Response {
+    match st.dy.emoji_catalog().await {
+        Ok(emoji) => Json(emoji).into_response(),
+        Err(_) => err_json(StatusCode::BAD_GATEWAY, "抖音表情暂时不可用"),
+    }
+}
+
+#[derive(Deserialize)]
+struct DySocialQuery {
+    section: String,
+    #[serde(default)]
+    cursor: i64,
+}
+
+async fn handle_dy_social(State(st): State<AppState>, Query(q): Query<DySocialQuery>) -> Response {
+    if !st.dy.has_session() {
+        return err_json(StatusCode::UNAUTHORIZED, "请先登录抖音");
+    }
+    match st.dy.social_feed(&q.section, q.cursor).await {
+        Ok((items, cursor, more)) => Json(json!({ "items": items, "cursor": cursor.to_string(), "hasMore": more })).into_response(),
+        Err(_) => err_json(StatusCode::BAD_GATEWAY, "抖音暂时无法加载此栏目"),
+    }
+}
+
+async fn handle_dy_followed_live(State(st): State<AppState>) -> Response {
+    match st.dy.followed_live_rooms().await {
+        Ok(items) => Json(json!({ "items": items })).into_response(),
+        Err(_) => err_json(StatusCode::BAD_GATEWAY, "抖音暂时无法加载关注直播"),
     }
 }
 
@@ -365,6 +409,30 @@ struct DyCommentsQuery {
     reset: String,
 }
 
+async fn handle_dy_comment_prompt(State(st): State<AppState>, Query(q): Query<DyCommentsQuery>) -> Response {
+    match st.dy.comment_search_prompt(q.id.trim()).await {
+        Ok(word) => Json(word).into_response(),
+        Err(_) => err_json(StatusCode::BAD_GATEWAY, "抖音评论搜索提示暂不可用"),
+    }
+}
+
+#[derive(Deserialize)]
+struct DyVideoPanelQuery {
+    id: String,
+    section: String,
+    #[serde(default)]
+    cursor: String,
+    #[serde(default)]
+    seen: String,
+}
+
+async fn handle_dy_video_panel(State(st): State<AppState>, Query(q): Query<DyVideoPanelQuery>) -> Response {
+    match st.dy.video_panel_items(&q.section, q.id.trim(), &q.cursor, &q.seen).await {
+        Ok((items, cursor, has_more)) => Json(json!({ "items": items, "cursor": cursor, "hasMore": has_more })).into_response(),
+        Err(_) => err_json(StatusCode::BAD_GATEWAY, "抖音暂时无法加载此栏目"),
+    }
+}
+
 async fn handle_dy_comments(State(st): State<AppState>, Query(q): Query<DyCommentsQuery>) -> Response {
     match st.dy.comments(q.id.trim(), q.reset == "1").await {
         Ok((items, has_more)) => {
@@ -381,13 +449,14 @@ struct DyRepliesQuery {
     cid: String,
     #[serde(default)]
     reset: String,
+    cursor: Option<i32>,
 }
 
 async fn handle_dy_replies(State(st): State<AppState>, Query(q): Query<DyRepliesQuery>) -> Response {
-    match st.dy.replies(q.id.trim(), q.cid.trim(), q.reset == "1").await {
-        Ok((items, has_more)) => {
+    match st.dy.replies(q.id.trim(), q.cid.trim(), q.reset == "1", q.cursor).await {
+        Ok((items, cursor, has_more)) => {
             let guest_limited = items.is_empty() && !st.dy.has_session();
-            Json(json!({ "items": items, "hasMore": has_more, "guestLimited": guest_limited })).into_response()
+            Json(json!({ "items": items, "cursor": cursor.to_string(), "hasMore": has_more, "guestLimited": guest_limited })).into_response()
         }
         Err(e) => err_json(StatusCode::BAD_GATEWAY, e),
     }
@@ -418,6 +487,36 @@ async fn handle_dy_live_list(State(st): State<AppState>, Query(q): Query<ResetQu
     match st.dy.live_list(q.reset == "1").await {
         Ok(items) => Json(json!({ "items": items })).into_response(),
         Err(e) => err_json(StatusCode::BAD_GATEWAY, e),
+    }
+}
+
+#[derive(Deserialize)]
+struct DyRoomQuery {
+    web_rid: String,
+}
+
+async fn handle_dy_live_room(State(st): State<AppState>, Query(q): Query<DyRoomQuery>) -> Response {
+    match st.dy.live_room(q.web_rid.trim()).await {
+        Ok(video) => Json(json!({ "video": video })).into_response(),
+        Err(error) => err_json(StatusCode::BAD_GATEWAY, error),
+    }
+}
+
+#[derive(Deserialize)]
+struct DyLiveMessagesQuery {
+    web_rid: String,
+    room_id: String,
+    visitor: String,
+    #[serde(default)]
+    cursor: String,
+    #[serde(default)]
+    extra: String,
+}
+
+async fn handle_dy_live_messages(State(st): State<AppState>, Query(q): Query<DyLiveMessagesQuery>) -> Response {
+    match st.dy.live_messages(&q.web_rid, &q.room_id, &q.visitor, &q.cursor, &q.extra).await {
+        Ok(data) => ([(header::CONTENT_TYPE, "application/x-protobuf")], data).into_response(),
+        Err(error) => err_json(StatusCode::BAD_GATEWAY, error),
     }
 }
 
@@ -494,6 +593,33 @@ async fn handle_dy_user(State(st): State<AppState>, Query(q): Query<DyUserQuery>
     match st.dy.user_profile(q.sec_uid.trim()).await {
         Ok(u) => Json(json!({ "user": u, "items": [] })).into_response(),
         Err(e) => err_json(StatusCode::BAD_GATEWAY, e),
+    }
+}
+
+#[derive(Deserialize)]
+struct DyUserPostsQuery {
+    sec_uid: String,
+    #[serde(default)]
+    cursor: String,
+    #[serde(default)]
+    own: bool,
+    #[serde(default)]
+    section: String,
+}
+
+async fn handle_dy_user_posts(State(st): State<AppState>, Query(q): Query<DyUserPostsQuery>) -> Response {
+    let page = if q.section.is_empty() {
+        st.dy.user_posts(q.sec_uid.trim(), &q.cursor, q.own).await
+    } else if q.own {
+        st.dy.account_videos(&q.section, q.sec_uid.trim(), &q.cursor).await
+    } else {
+        return err_json(StatusCode::BAD_REQUEST, "个人栏目只适用于当前账号");
+    };
+    match page {
+        Ok((items, cursor, has_more)) => Json(json!({
+            "items": items, "cursor": cursor, "hasMore": has_more
+        })).into_response(),
+        Err(error) => err_json(StatusCode::BAD_GATEWAY, error),
     }
 }
 

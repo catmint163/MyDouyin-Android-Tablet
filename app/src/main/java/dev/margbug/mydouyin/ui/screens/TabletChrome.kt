@@ -10,6 +10,7 @@ import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -271,7 +272,7 @@ internal fun TabletNavigation(
         shape = RoundedCornerShape(22.dp)
     ) {
     Column(
-        Modifier.padding(horizontal = 7.dp, vertical = 8.dp).selectableGroup(),
+        Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 7.dp, vertical = 8.dp).selectableGroup(),
         verticalArrangement = Arrangement.spacedBy(5.dp)
     ) {
         Box(

@@ -27,7 +27,9 @@ data class AppSettings(
     val liquidGlassEnabled: Boolean = true,
     val interfaceScale: Int = DEFAULT_INTERFACE_SCALE,
     val autoHidePlaybackControls: Boolean = true,
-    val stretchVideoToFill: Boolean = false
+    val stretchVideoToFill: Boolean = false,
+    val douyinHighestQuality: Boolean = false,
+    val douyinPreferredResolution: Int = 0
 )
 
 class SettingsStore(context: Context) {
@@ -52,7 +54,9 @@ class SettingsStore(context: Context) {
             liquidGlassEnabled = prefs.getBoolean("liquid_glass_enabled", true),
             interfaceScale = prefs.getInt("interface_scale", DEFAULT_INTERFACE_SCALE).coerceIn(INTERFACE_SCALE_RANGE),
             autoHidePlaybackControls = prefs.getBoolean("auto_hide_playback_controls", true),
-            stretchVideoToFill = prefs.getBoolean("stretch_video_to_fill", false)
+            stretchVideoToFill = prefs.getBoolean("stretch_video_to_fill", false),
+            douyinHighestQuality = prefs.getBoolean("douyin_highest_quality", false),
+            douyinPreferredResolution = prefs.getInt("douyin_preferred_resolution", 0)
         )
     }
 
@@ -73,6 +77,8 @@ class SettingsStore(context: Context) {
             .putInt("interface_scale", next.interfaceScale)
             .putBoolean("auto_hide_playback_controls", next.autoHidePlaybackControls)
             .putBoolean("stretch_video_to_fill", next.stretchVideoToFill)
+            .putBoolean("douyin_highest_quality", next.douyinHighestQuality)
+            .putInt("douyin_preferred_resolution", next.douyinPreferredResolution)
             .apply()
     }
 }

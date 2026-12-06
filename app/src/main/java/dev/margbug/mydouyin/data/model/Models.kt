@@ -46,6 +46,7 @@ data class UnifiedComment(
     val replyTo: String = "",
     val score: String = "",
     val likes: Long = 0,
+    val liked: Boolean = false,
     val replies: Long = 0,
     val createdAt: Long = 0,
     val level: Int = 0,
@@ -105,6 +106,9 @@ data class DyVideo(
     val author: String = "",
     val authorId: String = "",
     val authorUid: String = "",
+    val mixId: String = "",
+    val mixName: String = "",
+    val commentPrompt: String = "",
     val playUrl: String = "",
     val width: Int = 0,
     val height: Int = 0,
@@ -138,6 +142,13 @@ data class DyVideoListResponse(
 )
 
 @Serializable
+data class DyUserPosts(
+    val items: List<DyVideo> = emptyList(),
+    val cursor: String = "",
+    val hasMore: Boolean = false
+)
+
+@Serializable
 data class DyVideoDetailResponse(
     val video: DyVideo
 )
@@ -157,6 +168,7 @@ data class DyHotResponse(
 data class DyUser(
     val id: String = "",
     val uid: String = "",
+    val handle: String = "",
     val name: String = "",
     val signature: String = "",
     val avatar: String = "",

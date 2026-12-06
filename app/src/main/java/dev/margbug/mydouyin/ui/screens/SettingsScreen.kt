@@ -144,6 +144,25 @@ fun SettingsScreen(
         }
 
         CupertinoGroupedSection(
+            header = "抖音画质",
+            footer = "手动选择的档位会作为后续视频的画质上限。没有该档位时，会选用可用的较低档位。"
+        ) {
+            CupertinoListRow(
+                title = "自动选择最高画质",
+                subtitle = "按每条视频提供的档位选择",
+                showDivider = false,
+                trailing = {
+                    CupertinoSwitch(
+                        checked = settings.douyinHighestQuality,
+                        onCheckedChange = { enabled ->
+                            settingsStore.update { it.copy(douyinHighestQuality = enabled) }
+                        }
+                    )
+                }
+            )
+        }
+
+        CupertinoGroupedSection(
             header = "后台播放与 OPPO 流体云",
             footer = "通过系统 Media3 MediaSession 媒体会话接入 ColorOS 流体云胶囊与锁屏媒体卡片，切出桌面或锁屏时可继续播放音频并切换上下集。"
         ) {

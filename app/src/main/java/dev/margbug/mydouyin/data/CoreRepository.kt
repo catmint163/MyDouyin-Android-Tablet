@@ -5,6 +5,8 @@ import dev.margbug.mydouyin.core.CoreState
 import dev.margbug.mydouyin.data.model.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import okhttp3.MediaType.Companion.toMediaType
@@ -91,11 +93,41 @@ class CoreRepository {
         }
     }
 
+    internal suspend fun dyLiveMessages(webRid: String, roomId: String, visitor: String, cursor: String, extra: String): ByteArray =
+        withContext(Dispatchers.IO) {
+            val endpoint = ready()
+            val path = "/api/dy/live/messages?web_rid=${enc(webRid)}&room_id=${enc(roomId)}&visitor=${enc(visitor)}" +
+                "&cursor=${enc(cursor)}&extra=${enc(extra)}"
+            val request = Request.Builder().url(endpoint.baseUrl + path).header("X-Core-Token", endpoint.token).build()
+            client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) error("直播消息连接暂不可用")
+                response.body?.bytes() ?: error("直播消息为空")
+            }
+        }
+
     // --- Douyin ---
+    private val emojiLock = Mutex()
+    private var emojiCatalog: Map<String, String>? = null
+
+    internal suspend fun dyEmojiCatalog(): Map<String, String> = emojiLock.withLock {
+        emojiCatalog ?: get<Map<String, String>>("/api/dy/emoji").entries.associate { (name, url) ->
+            name.trim().removeSurrounding("[", "]").removeSurrounding("【", "】") to url
+        }.also { if (it.isNotEmpty()) emojiCatalog = it }
+    }
+
+    internal suspend fun dySocial(section: String, cursor: String): DyUserPosts =
+        get("/api/dy/social?section=${enc(section)}&cursor=${enc(cursor.ifBlank { "0" })}")
+
+    internal suspend fun dyFollowedLive(): List<DyVideo> =
+        get<DyVideoListResponse>("/api/dy/live/following").items
+
     suspend fun dyFeed(): List<DyVideo> = get<DyVideoListResponse>("/api/dy/feed").items
 
     suspend fun dyPicks(tab: Int = 0, reset: Boolean = false): DyVideoListResponse =
         get("/api/dy/picks?tab=$tab&reset=${if (reset) 1 else 0}")
+
+    internal suspend fun dyDramaPage(page: Int): List<DyVideo> =
+        get<DyVideoListResponse>("/api/dy/picks?tab=300214&page=$page").items
 
     suspend fun dySearch(q: String, reset: Boolean = false): List<DyVideo> {
         try {
@@ -118,8 +150,14 @@ class CoreRepository {
     suspend fun dyComments(videoId: String, reset: Boolean = false): CommentsResponse =
         get("/api/dy/comments?id=${enc(videoId)}&reset=${if (reset) 1 else 0}")
 
-    suspend fun dyReplies(videoId: String, cid: String, reset: Boolean = false): CommentsResponse =
-        get("/api/dy/replies?id=${enc(videoId)}&cid=${enc(cid)}&reset=${if (reset) 1 else 0}")
+    internal suspend fun dyCommentPrompt(videoId: String): String =
+        get("/api/dy/comments/prompt?id=${enc(videoId)}")
+
+    internal suspend fun dyVideoPanel(section: String, id: String, cursor: String, seen: String): DyUserPosts =
+        get("/api/dy/video/panel?section=${enc(section)}&id=${enc(id)}&cursor=${enc(cursor)}&seen=${enc(seen)}")
+
+    suspend fun dyReplies(videoId: String, cid: String, cursor: Int): CommentsResponse =
+        get("/api/dy/replies?id=${enc(videoId)}&cid=${enc(cid)}&cursor=$cursor")
 
     suspend fun dyDanmaku(videoId: String, durationMs: Long): List<DanmakuItem> =
         get<DanmakuResponse>("/api/dy/danmaku?id=${enc(videoId)}&durationMs=$durationMs").items
@@ -139,7 +177,13 @@ class CoreRepository {
     suspend fun dySelf(): DySelfResponse = get("/api/dy/self")
 
     suspend fun dyAuthor(authorId: String): DyUser? =
-        get<DySelfResponse>("/api/dy/user?sec_uid=${enc(authorId)}").user
+        get<DySelfResponse>("/api/dy/user?secUid=${enc(authorId)}").user
+
+    suspend fun dyAuthorPosts(authorId: String, cursor: String, own: Boolean, section: String): DyUserPosts =
+        get("/api/dy/user/posts?sec_uid=${enc(authorId)}&cursor=${enc(cursor)}&own=$own&section=${enc(section)}")
+
+    suspend fun dyLiveRoom(webRid: String): DyVideo =
+        get<DyVideoDetailResponse>("/api/dy/live/room?web_rid=${enc(webRid)}").video
 
     suspend fun dySaveCookies(cookieString: String): DySelfResponse =
         post("/api/dy/cookies", """{"cookieString":${json.encodeToString(cookieString)}}""")
