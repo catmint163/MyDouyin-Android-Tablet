@@ -95,7 +95,8 @@ fun MainShell(
     val sessionState = remember { AppSessionState() }
     val profileState = rememberSaveableStateHolder()
 
-    var activeMode by remember { mutableStateOf(AppMode.DOUYIN) }
+    val enabledSources = remember(settings.hiddenSourceIds) { settings.enabledSources }
+    var activeMode by remember { mutableStateOf(enabledSources.first()) }
     var rootTab by remember { mutableStateOf(RootTab.HOME) }
     var overlay by remember { mutableStateOf<OverlayRoute>(OverlayRoute.None) }
     val context = LocalContext.current
@@ -105,6 +106,13 @@ fun MainShell(
     var loginMode by remember { mutableStateOf<AppMode?>(null) }
     var managingSubscriptions by remember { mutableStateOf(false) }
     var subscriptionsRevision by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(enabledSources) {
+        if (activeMode !in enabledSources) {
+            activeMode = enabledSources.first()
+            sessionState.search.query = ""
+        }
+    }
 
     LaunchedEffect(activeMode, accountRevision, coreState) {
         if (coreState !is CoreState.Ready) return@LaunchedEffect
@@ -403,6 +411,7 @@ fun MainShell(
                             }
                             is OverlayRoute.PlatformPlayer -> PlatformVideoPlayer(ov.card, onBack = { overlay = ov.returnTo })
                             OverlayRoute.None -> {
+                                var switcherOpen by remember { mutableStateOf(false) }
                                 val showTabletChrome = tabletLayout && !hasInnerFullScreenOverlay
                                 val playingFeed = rootTab == RootTab.HOME && fullBleedDarkFeed
                                 val tabletInsets = if (showTabletChrome && !playingFeed) {
@@ -540,13 +549,12 @@ fun MainShell(
                                                 mode = activeMode,
                                                 query = sessionState.search.query,
                                                 onQueryChanged = { sessionState.search.query = it },
-                                                onModeSelected = {
-                                                    if (it != activeMode) {
-                                                        sessionState.search.query = ""
-                                                        activeMode = it
-                                                    }
-                                                    rootTab = RootTab.HOME
+                                                onOpenSources = {
+                                                    focus.clearFocus()
+                                                    switcherOpen = true
                                                 },
+                                                showSearch = settings.showHeaderSearch && showNavigation,
+                                                playbackControls = activeControls,
                                                 onSearch = {
                                                     focus.clearFocus()
                                                     if (!tabletLayout) searchFocusRequest++
@@ -591,6 +599,21 @@ fun MainShell(
                                             modifier = Modifier.align(Alignment.CenterStart)
                                                 .statusBarsPadding().navigationBarsPadding().padding(start = 10.dp)
                                                 .then(navigationInput)
+                                        )
+                                    }
+                                    if (switcherOpen) {
+                                        SourceSwitcher(
+                                            sources = enabledSources,
+                                            active = activeMode,
+                                            onSelect = { mode ->
+                                                switcherOpen = false
+                                                if (mode != activeMode) {
+                                                    sessionState.search.query = ""
+                                                    activeMode = mode
+                                                }
+                                                rootTab = RootTab.HOME
+                                            },
+                                            onClose = { switcherOpen = false }
                                         )
                                     }
                                 }

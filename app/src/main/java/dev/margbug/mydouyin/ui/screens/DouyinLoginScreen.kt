@@ -1,19 +1,13 @@
 package dev.margbug.mydouyin.ui.screens
 
 import android.annotation.SuppressLint
-import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.net.Uri
-import android.view.View.MeasureSpec
-import android.view.ViewGroup.LayoutParams.MATCH_PARENT
-import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.webkit.CookieManager
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import android.widget.FrameLayout
-import android.widget.ScrollView
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -215,7 +209,7 @@ internal fun DouyinLoginScreen(
         }
     }
 
-    Box(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .background(c.background)
@@ -223,6 +217,7 @@ internal fun DouyinLoginScreen(
             .imePadding(),
         contentAlignment = Alignment.TopCenter
     ) {
+    val compactToolbar = maxWidth < 480.dp
     Column(Modifier.widthIn(max = 900.dp).fillMaxWidth().fillMaxHeight().padding(horizontal = 10.dp)) {
         CupertinoGlassSurface(
             shape = RoundedCornerShape(0.dp),
@@ -244,26 +239,40 @@ internal fun DouyinLoginScreen(
                     maxLines = 1
                 )
                 Row {
-                    IconButton(onClick = { webViewRef?.zoomBy(0.8f) }) {
-                        Icon(Icons.Default.ZoomOut, contentDescription = "缩小网页", tint = c.label)
+                    if (!compactToolbar) {
+                        IconButton(onClick = { webViewRef?.zoomBy(0.8f) }) {
+                            Icon(Icons.Default.ZoomOut, contentDescription = "缩小网页", tint = c.label)
+                        }
+                        IconButton(onClick = { webViewRef?.zoomBy(1.25f) }) {
+                            Icon(Icons.Default.ZoomIn, contentDescription = "放大网页", tint = c.label)
+                        }
                     }
-                    IconButton(onClick = { webViewRef?.zoomBy(1.25f) }) {
-                        Icon(Icons.Default.ZoomIn, contentDescription = "放大网页", tint = c.label)
-                    }
-                    if (dyInstalled && !verifying) {
+                    if (compactToolbar || (dyInstalled && !verifying)) {
                         Box {
                             IconButton(onClick = { qrMenuOpen = true }) {
-                                Icon(Icons.Default.MoreVert, contentDescription = "扫码选项", tint = c.label)
+                                Icon(Icons.Default.MoreVert, contentDescription = if (compactToolbar) "网页选项" else "扫码选项", tint = c.label)
                             }
                             DropdownMenu(expanded = qrMenuOpen, onDismissRequest = { qrMenuOpen = false }) {
-                                DropdownMenuItem(text = { Text("截屏二维码并打开抖音") }, onClick = {
-                                    qrMenuOpen = false
-                                    captureAndOpenDouyin()
-                                })
-                                DropdownMenuItem(text = { Text("扫一扫") }, onClick = {
-                                    qrMenuOpen = false
-                                    AppLauncher.launchDouyinScan(context)
-                                })
+                                if (compactToolbar) {
+                                    DropdownMenuItem(text = { Text("缩小网页") }, onClick = {
+                                        qrMenuOpen = false
+                                        webViewRef?.zoomBy(0.8f)
+                                    })
+                                    DropdownMenuItem(text = { Text("放大网页") }, onClick = {
+                                        qrMenuOpen = false
+                                        webViewRef?.zoomBy(1.25f)
+                                    })
+                                }
+                                if (dyInstalled && !verifying) {
+                                    DropdownMenuItem(text = { Text("截屏二维码并打开抖音") }, onClick = {
+                                        qrMenuOpen = false
+                                        captureAndOpenDouyin()
+                                    })
+                                    DropdownMenuItem(text = { Text("扫一扫") }, onClick = {
+                                        qrMenuOpen = false
+                                        AppLauncher.launchDouyinScan(context)
+                                    })
+                                }
                             }
                         }
                     }
@@ -290,7 +299,7 @@ internal fun DouyinLoginScreen(
 
         AndroidView(
             factory = { ctx ->
-                val browser = DouyinLoginWebView(ctx).apply {
+                WebView(ctx).apply {
                     @SuppressLint("SetJavaScriptEnabled")
                     settings.javaScriptEnabled = true
                     settings.domStorageEnabled = true
@@ -329,15 +338,8 @@ internal fun DouyinLoginScreen(
                     loadUrl(url)
                     webViewRef = this
                 }
-                ScrollView(ctx).apply {
-                    isFillViewport = true
-                    isScrollbarFadingEnabled = false
-                    addView(browser, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-                }
             },
-            onRelease = { viewport ->
-                val wv = viewport.getChildAt(0) as WebView
-                viewport.removeView(wv)
+            onRelease = { wv ->
                 if (retainedView !== wv) {
                     wv.stopLoading()
                     wv.destroy()
@@ -347,19 +349,5 @@ internal fun DouyinLoginScreen(
                 .clip(RoundedCornerShape(14.dp))
         )
     }
-    }
-}
-
-private class DouyinLoginWebView(context: Context) : WebView(context) {
-    private val minimumViewportHeight = (800 * resources.displayMetrics.density).toInt()
-
-    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        // The outer scroller resizes with the keyboard. Keep the desktop form's own viewport tall.
-        val height = if (MeasureSpec.getMode(heightMeasureSpec) == MeasureSpec.EXACTLY) {
-            maxOf(minimumViewportHeight, MeasureSpec.getSize(heightMeasureSpec))
-        } else {
-            minimumViewportHeight
-        }
-        super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY))
     }
 }

@@ -70,6 +70,20 @@ internal fun DouyinSectionPage(
     LaunchedEffect(page, page.revision, allowed, pagingRequest) {
         if (allowed && (!page.initialized || pagingRequest > 0)) fetch(!page.initialized)
     }
+    if (drama) {
+        LaunchedEffect(page, page.revision) {
+            snapshotFlow {
+                val layout = page.grid.layoutInfo
+                val lastVisible = layout.visibleItemsInfo.lastOrNull()?.index ?: -1
+                page.cursor.takeIf {
+                    page.initialized && page.hasMore && !page.loading && page.error == null &&
+                        layout.totalItemsCount == page.items.size + 2 && lastVisible >= layout.totalItemsCount - 3
+                }
+            }.collect { cursor ->
+                if (cursor != null && cursor == page.cursor && !page.loading) pagingRequest++
+            }
+        }
+    }
     LaunchedEffect(page, page.revision, allowed) {
         if (allowed && following) {
             try {
@@ -130,7 +144,7 @@ internal fun DouyinSectionPage(
                         Text(page.error.orEmpty(), color = colors.secondaryLabel)
                         TextButton(onClick = { pagingRequest++ }) { Text("重试") }
                     }
-                    page.hasMore -> TextButton(onClick = { pagingRequest++ }) { Text("加载更多") }
+                    page.hasMore && !drama -> TextButton(onClick = { pagingRequest++ }) { Text("加载更多") }
                     page.initialized && page.items.isEmpty() -> Text(
                         when (tab) {
                             DouyinSubTab.FOLLOWING -> "暂时没有关注账号的新作品"

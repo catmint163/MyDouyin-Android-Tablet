@@ -19,6 +19,7 @@ internal val LocalFeedPlaybackControls =
 @Stable
 internal class PlaybackControlsVisibility {
     var autoHide by mutableStateOf(true)
+    var headerSearchFocused by mutableStateOf(false)
     var visible by mutableStateOf(true)
         private set
     var activity by mutableIntStateOf(0)
@@ -40,17 +41,23 @@ internal fun rememberPlaybackControls(
     keepVisible: Boolean = false
 ): PlaybackControlsVisibility {
     val controls = remember(key) { PlaybackControlsVisibility() }
+    PlaybackControlsTimeout(controls, keepVisible)
+    return controls
+}
+
+@Composable
+internal fun PlaybackControlsTimeout(controls: PlaybackControlsVisibility, keepVisible: Boolean = false) {
     val autoHide = LocalAutoHidePlaybackControls.current
+    val held = keepVisible || controls.headerSearchFocused
     SideEffect { controls.autoHide = autoHide }
-    LaunchedEffect(controls, controls.activity, keepVisible, autoHide) {
-        if (!autoHide || keepVisible) {
+    LaunchedEffect(controls, controls.activity, held, autoHide) {
+        if (!autoHide || held) {
             if (!controls.visible) controls.reveal()
         } else if (controls.visible) {
             delay(3_000)
             controls.hide()
         }
     }
-    return controls
 }
 
 @Composable

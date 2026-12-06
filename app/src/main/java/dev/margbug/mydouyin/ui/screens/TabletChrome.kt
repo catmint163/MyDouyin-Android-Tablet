@@ -33,26 +33,33 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import dev.margbug.mydouyin.R
+import dev.margbug.mydouyin.data.AppSettings
 import dev.margbug.mydouyin.ui.cupertino.CupertinoTabItem
 import dev.margbug.mydouyin.ui.cupertino.FloatingGlass
 import dev.margbug.mydouyin.ui.cupertino.LocalOnDarkMedia
+import dev.margbug.mydouyin.ui.components.PlaybackControlsVisibility
+import dev.margbug.mydouyin.ui.components.observePlaybackControls
 import dev.margbug.mydouyin.ui.theme.AppMode
 import dev.margbug.mydouyin.ui.theme.LocalCupertinoColors
 
 internal val LocalTabletLayout = compositionLocalOf { false }
 internal val TabletRailGutter = 88.dp
 internal val DesktopHeaderHeight = 44.dp
+
+internal val AppSettings.enabledSources: List<AppMode>
+    get() = AppMode.entries.filterNot { it.sourceId in hiddenSourceIds }.ifEmpty { listOf(AppMode.DOUYIN) }
 
 private val AppMode.iconResource: Int
     get() = when (this) {
@@ -70,8 +77,10 @@ internal fun DesktopHeader(
     mode: AppMode,
     query: String,
     onQueryChanged: (String) -> Unit,
-    onModeSelected: (AppMode) -> Unit,
+    onOpenSources: () -> Unit,
     onSearch: () -> Unit,
+    showSearch: Boolean,
+    playbackControls: PlaybackControlsVisibility?,
     account: SourceAccount?,
     onAccount: () -> Unit,
     modifier: Modifier = Modifier,
@@ -81,13 +90,19 @@ internal fun DesktopHeader(
     val onMedia = LocalOnDarkMedia.current
     val foreground = if (onMedia) Color.White else colors.label
     val secondary = if (onMedia) Color.White.copy(alpha = 0.78f) else colors.secondaryLabel
-    var switcherOpen by remember { mutableStateOf(false) }
+    val searchInput = playbackControls?.let { Modifier.observePlaybackControls(it) } ?: Modifier
+    var searchFocused by remember { mutableStateOf(false) }
+    val editingSearch = showSearch && !compact && searchFocused && WindowInsets.ime.getBottom(LocalDensity.current) > 0
+    DisposableEffect(playbackControls, editingSearch) {
+        playbackControls?.headerSearchFocused = editingSearch
+        onDispose { playbackControls?.headerSearchFocused = false }
+    }
     BoxWithConstraints(modifier.fillMaxWidth().height(DesktopHeaderHeight).padding(horizontal = 12.dp)) {
         val searchWidth = (maxWidth * 0.32f).coerceAtMost(460.dp)
         Box(Modifier.align(Alignment.CenterStart)) {
             FloatingGlass(clear = true) {
                 Row(
-                    Modifier.height(34.dp).clickable(role = Role.Button) { switcherOpen = true }
+                    Modifier.height(34.dp).clickable(role = Role.Button, onClick = onOpenSources)
                         .padding(horizontal = 9.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.dp)
@@ -98,36 +113,9 @@ internal fun DesktopHeader(
                     Icon(Icons.Default.KeyboardArrowDown, "切换平台", Modifier.size(13.dp), tint = secondary)
                 }
             }
-            DropdownMenu(
-                expanded = switcherOpen,
-                onDismissRequest = { switcherOpen = false },
-                containerColor = if (onMedia) Color(0xFF20232B) else MaterialTheme.colorScheme.surface,
-                shape = RoundedCornerShape(16.dp)
-            ) {
-                AppMode.entries.forEach { platform ->
-                    DropdownMenuItem(
-                        text = {
-                            Column {
-                                Text(platform.brand, color = foreground, style = MaterialTheme.typography.labelLarge)
-                                if (platform.brand != platform.label) {
-                                    Text(platform.label, color = secondary, style = MaterialTheme.typography.labelSmall)
-                                }
-                            }
-                        },
-                        leadingIcon = { Image(painterResource(platform.iconResource), null, Modifier.size(26.dp)) },
-                        trailingIcon = if (mode == platform) {
-                            { Icon(Icons.Default.Check, "当前平台", Modifier.size(16.dp), tint = colors.accent) }
-                        } else null,
-                        onClick = {
-                            switcherOpen = false
-                            onModeSelected(platform)
-                        }
-                    )
-                }
-            }
         }
-        if (!compact) FloatingGlass(
-            Modifier.align(Alignment.Center).width(searchWidth).height(33.dp),
+        if (showSearch && !compact) FloatingGlass(
+            Modifier.align(Alignment.Center).width(searchWidth).height(33.dp).then(searchInput),
             clear = true
         ) {
             Row(
@@ -137,13 +125,18 @@ internal fun DesktopHeader(
                 val inputStyle = MaterialTheme.typography.labelLarge
                 BasicTextField(
                     value = query,
-                    onValueChange = onQueryChanged,
+                    onValueChange = { value ->
+                        playbackControls?.reveal()
+                        onQueryChanged(value)
+                    },
                     singleLine = true,
                     textStyle = inputStyle.copy(color = foreground),
                     cursorBrush = SolidColor(colors.accent),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                     keyboardActions = KeyboardActions(onSearch = { onSearch() }),
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f).onFocusChanged {
+                        searchFocused = it.isFocused
+                    },
                     decorationBox = { field ->
                         Box {
                             if (query.isEmpty()) Text("搜索你感兴趣的内容", color = secondary, style = inputStyle,
@@ -165,13 +158,57 @@ internal fun DesktopHeader(
             }
         }
         Row(Modifier.align(Alignment.CenterEnd), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-            if (compact) FloatingGlass(Modifier.size(34.dp), clear = true) {
+            if (showSearch && compact) FloatingGlass(Modifier.size(34.dp).then(searchInput), clear = true) {
                 Box(Modifier.matchParentSize().clickable(role = Role.Button, onClick = onSearch),
                     contentAlignment = Alignment.Center) {
                     Icon(Icons.Default.Search, "搜索${mode.label}", Modifier.size(17.dp), tint = foreground)
                 }
             }
             SourceAccountButton(mode, account, foreground, onAccount)
+        }
+    }
+}
+
+@Composable
+internal fun SourceSwitcher(
+    sources: List<AppMode>,
+    active: AppMode,
+    onSelect: (AppMode) -> Unit,
+    onClose: () -> Unit
+) {
+    val colors = LocalCupertinoColors.current
+    val onMedia = LocalOnDarkMedia.current
+    val foreground = if (onMedia) Color.White else colors.label
+    val secondary = if (onMedia) Color.White.copy(alpha = 0.78f) else colors.secondaryLabel
+    BackHandler(onBack = onClose)
+    Box(Modifier.fillMaxSize()) {
+        Box(Modifier.matchParentSize().clickable(
+            interactionSource = null, indication = null, onClickLabel = "关闭片源菜单", onClick = onClose
+        ))
+        FloatingGlass(
+            modifier = Modifier.align(Alignment.TopStart).statusBarsPadding().navigationBarsPadding()
+                .padding(start = 12.dp, top = 40.dp, bottom = 8.dp).widthIn(max = 210.dp),
+            shape = RoundedCornerShape(18.dp), panel = true
+        ) {
+            Column(Modifier.width(210.dp).verticalScroll(rememberScrollState()).padding(vertical = 5.dp)) {
+                sources.forEach { source ->
+                    DropdownMenuItem(
+                        text = {
+                            Column {
+                                Text(source.brand, color = foreground, style = MaterialTheme.typography.labelLarge)
+                                if (source.brand != source.label) {
+                                    Text(source.label, color = secondary, style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+                        },
+                        leadingIcon = { Image(painterResource(source.iconResource), null, Modifier.size(26.dp)) },
+                        trailingIcon = if (source == active) {
+                            { Icon(Icons.Default.Check, "当前平台", Modifier.size(16.dp), tint = colors.accent) }
+                        } else null,
+                        onClick = { onSelect(source) }
+                    )
+                }
+            }
         }
     }
 }

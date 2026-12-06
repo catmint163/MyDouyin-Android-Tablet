@@ -27,6 +27,8 @@ data class AppSettings(
     val liquidGlassEnabled: Boolean = true,
     val interfaceScale: Int = DEFAULT_INTERFACE_SCALE,
     val autoHidePlaybackControls: Boolean = true,
+    val showHeaderSearch: Boolean = true,
+    val hiddenSourceIds: Set<String> = emptySet(),
     val stretchVideoToFill: Boolean = false,
     val douyinHighestQuality: Boolean = false,
     val douyinPreferredResolution: Int = 0
@@ -54,6 +56,8 @@ class SettingsStore(context: Context) {
             liquidGlassEnabled = prefs.getBoolean("liquid_glass_enabled", true),
             interfaceScale = prefs.getInt("interface_scale", DEFAULT_INTERFACE_SCALE).coerceIn(INTERFACE_SCALE_RANGE),
             autoHidePlaybackControls = prefs.getBoolean("auto_hide_playback_controls", true),
+            showHeaderSearch = prefs.getBoolean("show_header_search", true),
+            hiddenSourceIds = prefs.getStringSet("hidden_source_ids", null).orEmpty().toSet(),
             stretchVideoToFill = prefs.getBoolean("stretch_video_to_fill", false),
             douyinHighestQuality = prefs.getBoolean("douyin_highest_quality", false),
             douyinPreferredResolution = prefs.getInt("douyin_preferred_resolution", 0)
@@ -76,6 +80,8 @@ class SettingsStore(context: Context) {
             .putBoolean("liquid_glass_enabled", next.liquidGlassEnabled)
             .putInt("interface_scale", next.interfaceScale)
             .putBoolean("auto_hide_playback_controls", next.autoHidePlaybackControls)
+            .putBoolean("show_header_search", next.showHeaderSearch)
+            .putStringSet("hidden_source_ids", next.hiddenSourceIds)
             .putBoolean("stretch_video_to_fill", next.stretchVideoToFill)
             .putBoolean("douyin_highest_quality", next.douyinHighestQuality)
             .putInt("douyin_preferred_resolution", next.douyinPreferredResolution)

@@ -19,6 +19,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import dev.margbug.mydouyin.ui.components.detectPlaybackTaps
 import dev.margbug.mydouyin.ui.components.RegisterFeedPlaybackControls
+import dev.margbug.mydouyin.ui.components.PlaybackControlsTimeout
+import dev.margbug.mydouyin.ui.components.PlaybackControlsVisibility
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -503,6 +505,8 @@ private fun DouyinFeedPager(
 
     val safeInitPage = state.feedPageIndex.coerceIn(0, (videos.size - 1).coerceAtLeast(0))
     val pagerState = rememberPagerState(initialPage = safeInitPage, pageCount = { videos.size })
+    val controls = remember { PlaybackControlsVisibility() }
+    RegisterFeedPlaybackControls(controls, isScreenActive)
     val scope = rememberCoroutineScope()
     val activity = LocalActivity.current
     var widescreenMode by remember { mutableStateOf(false) }
@@ -567,6 +571,7 @@ private fun DouyinFeedPager(
             settings = settings,
             video = vid,
             isActive = isScreenActive && pagerState.currentPage == page,
+            feedControls = controls,
             autoNext = state.autoNext,
             onAutoNextChanged = { state.autoNext = it },
             savedPositionMs = state.savedPositions[vid.id] ?: 0L,
@@ -594,6 +599,7 @@ private fun DouyinVideoPage(
     settings: AppSettings,
     video: DyVideo,
     isActive: Boolean,
+    feedControls: PlaybackControlsVisibility? = null,
     autoNext: Boolean = false,
     onAutoNextChanged: (Boolean) -> Unit = {},
     savedPositionMs: Long = 0L,
@@ -648,17 +654,13 @@ private fun DouyinVideoPage(
     val collections = remember(context) { context.getSharedPreferences("local_collections", android.content.Context.MODE_PRIVATE) }
     var localCollected by remember(video.id) { mutableStateOf(collections.getBoolean(video.id, false)) }
     var listenOnly by remember(video.id) { mutableStateOf(false) }
-    var clearView by remember { mutableStateOf(false) }
     var zoom by remember { mutableStateOf(false) }
     var muted by remember { mutableStateOf(false) }
     var showMore by remember { mutableStateOf(false) }
     var showQualities by remember { mutableStateOf(false) }
-    val controls = rememberPlaybackControls(video.id, showSpeedPicker || showQualities || showMore || showComments)
-    RegisterFeedPlaybackControls(controls, isActive)
+    val controls = feedControls ?: remember(video.id) { PlaybackControlsVisibility() }
+    if (isActive) PlaybackControlsTimeout(controls, showSpeedPicker || showQualities || showMore || showComments)
     val openAuthor = LocalOpenDouyinAuthor.current
-    LaunchedEffect(proxyUrl, isActive) {
-        if (isActive && proxyUrl != null) controls.reveal()
-    }
     val qualities = remember(video.qualities) {
         video.qualities.filter { it.name.isNotBlank() && it.playUrl.isNotBlank() }.distinctBy { it.name }
     }
@@ -969,7 +971,7 @@ private fun DouyinVideoPage(
                         DanmakuOverlay(
                             items = danmakuList,
                             clock = clock,
-                            enabled = showDanmaku && isActive && !clearView && !listenOnly,
+                            enabled = showDanmaku && isActive && !listenOnly,
                             opacity = settings.danmakuOpacity,
                             speedFactor = settings.danmakuSpeed,
                             fontScale = settings.danmakuFontScale,
@@ -984,7 +986,7 @@ private fun DouyinVideoPage(
                     }
                 }
 
-                if (isActive && video.isLive && showLiveChat && !clearView && !listenOnly) {
+                if (isActive && video.isLive && showLiveChat && !listenOnly) {
                     BoxWithConstraints(Modifier.matchParentSize().statusBarsPadding()) {
                         val fitVideo = !settings.stretchVideoToFill && !zoom && videoWidth > 0 && videoHeight > 0
                         val aspect = if (fitVideo) videoWidth.toFloat() / videoHeight else 0f
@@ -1072,7 +1074,7 @@ private fun DouyinVideoPage(
                     modifier = Modifier.fillMaxSize()
                 ) {
                     Box(modifier = Modifier.fillMaxSize()) {
-                        if (!showComments && !clearView) {
+                        if (!showComments) {
                             val actionPosition = if (tabletPlayer) {
                                 Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(bottom = 64.dp)
                             } else if (widescreenMode) {
@@ -1140,7 +1142,7 @@ private fun DouyinVideoPage(
                                         top = 28.dp
                                     )
                             ) {
-                                if (!widescreenMode && !clearView) {
+                                if (!widescreenMode) {
                                     FeedVideoDetails(video, Modifier.padding(end = 56.dp), avatar = false)
                                 }
                                 if (video.isLive) {
@@ -1171,7 +1173,6 @@ private fun DouyinVideoPage(
                                         speed = speed,
                                         quality = if (qualities.isEmpty()) null else qualities.getOrNull(selectedQuality - 1)?.name ?: "画质",
                                         autoNext = autoNext.takeIf { !video.isAlbum && !video.isLive && onSkipNext != null },
-                                        clear = clearView,
                                         muted = muted,
                                         zoom = zoom,
                                         fullscreen = widescreenMode,
@@ -1179,7 +1180,6 @@ private fun DouyinVideoPage(
                                         onSeek = { seekToMs = it },
                                         onToggleDanmaku = { showDanmaku = !showDanmaku },
                                         onToggleAutoNext = { onAutoNextChanged(!autoNext) },
-                                        onToggleClear = { clearView = !clearView },
                                         onQuality = { showQualities = true },
                                         onSpeed = { showSpeedPicker = true },
                                         onMute = { muted = !muted },
@@ -1245,7 +1245,6 @@ private fun DouyinVideoPage(
                         actions.add("画质" to { showQualities = true })
                     }
                     if (!video.isLive) actions.add("倍速" to { showSpeedPicker = true })
-                    if (video.isLive) actions.add((if (clearView) "关闭清屏" else "清屏") to { clearView = !clearView })
                     SoftLightOptionOverlay(
                         title = "更多",
                         options = actions.map { it.first to false },

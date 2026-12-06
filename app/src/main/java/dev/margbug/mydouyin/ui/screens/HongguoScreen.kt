@@ -13,6 +13,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import dev.margbug.mydouyin.ui.components.detectPlaybackTaps
 import dev.margbug.mydouyin.ui.components.RegisterFeedPlaybackControls
+import dev.margbug.mydouyin.ui.components.PlaybackControlsTimeout
+import dev.margbug.mydouyin.ui.components.PlaybackControlsVisibility
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -185,6 +187,8 @@ fun HongguoScreen(
                 } else {
                     val safeInitPage = state.discoverPageIndex.coerceIn(0, (items.size - 1).coerceAtLeast(0))
                     val pagerState = rememberPagerState(initialPage = safeInitPage, pageCount = { items.size })
+                    val controls = remember { PlaybackControlsVisibility() }
+                    RegisterFeedPlaybackControls(controls, isScreenActive)
 
                     LaunchedEffect(pagerState.currentPage, items.size) {
                         state.discoverPageIndex = pagerState.currentPage
@@ -211,6 +215,7 @@ fun HongguoScreen(
                             state = state,
                             series = series,
                             isActive = isScreenActive && pagerState.currentPage == page,
+                            controls = controls,
                             onSkipNext = if (page < items.lastIndex) {
                                 { scope.launch { pagerState.animateScrollToPage(page + 1) } }
                             } else null,
@@ -428,6 +433,7 @@ private fun HongguoFeedVideoPage(
     state: HongguoSessionState,
     series: HgSeries,
     isActive: Boolean,
+    controls: PlaybackControlsVisibility,
     onSkipNext: (() -> Unit)?,
     onSkipPrevious: (() -> Unit)?,
     onOpenEpisodes: () -> Unit
@@ -453,8 +459,7 @@ private fun HongguoFeedVideoPage(
     var seekToMs by remember(series.id) { mutableStateOf<Long?>(null) }
     val initialResumeMs = remember(series.id) { state.savedPositions[series.id] ?: 0L }
     var showComments by remember(series.id) { mutableStateOf(false) }
-    val controls = rememberPlaybackControls(series.id, showComments || showSpeedPicker || menuExpanded)
-    RegisterFeedPlaybackControls(controls, isActive)
+    if (isActive) PlaybackControlsTimeout(controls, showComments || showSpeedPicker || menuExpanded)
     var errMsg by remember(series.id) { mutableStateOf<String?>(null) }
 
     val boostSpeed = if (speed >= 2.0f) 3.0f else 2.0f

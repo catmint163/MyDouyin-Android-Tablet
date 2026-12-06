@@ -136,7 +136,6 @@ internal fun DesktopPlaybackBar(
     speed: Float,
     quality: String?,
     autoNext: Boolean?,
-    clear: Boolean,
     muted: Boolean,
     zoom: Boolean,
     fullscreen: Boolean,
@@ -144,7 +143,6 @@ internal fun DesktopPlaybackBar(
     onSeek: (Long) -> Unit,
     onToggleDanmaku: () -> Unit,
     onToggleAutoNext: () -> Unit,
-    onToggleClear: () -> Unit,
     onQuality: () -> Unit,
     onSpeed: () -> Unit,
     onMute: () -> Unit,
@@ -190,7 +188,6 @@ internal fun DesktopPlaybackBar(
                 }
                 Spacer(Modifier.weight(1f))
                 if (wideBar && autoNext != null) DesktopBarText("连播", onToggleAutoNext, autoNext)
-                DesktopBarText("清屏", onToggleClear, clear)
                 if (wideBar && quality != null) DesktopBarText(quality, onQuality)
                 DesktopBarText(if (speed == 1f) "倍速" else "${speed}×", onSpeed)
                 IconButton(onClick = onMute, modifier = Modifier.size(32.dp)) {

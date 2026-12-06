@@ -42,6 +42,7 @@ import dev.margbug.mydouyin.ui.cupertino.CupertinoGroupedSection
 import dev.margbug.mydouyin.ui.cupertino.CupertinoListRow
 import dev.margbug.mydouyin.ui.cupertino.CupertinoSwitch
 import dev.margbug.mydouyin.ui.cupertino.LiquidGlassSegmentedControl
+import dev.margbug.mydouyin.ui.theme.AppMode
 import dev.margbug.mydouyin.ui.theme.LocalCupertinoColors
 import java.util.Locale
 
@@ -145,6 +146,17 @@ internal fun SettingsScreen(
                 }
             )
             CupertinoListRow(
+                title = "显示顶部搜索栏",
+                subtitle = "关闭后仍可从「引力场」搜索",
+                trailing = {
+                    CupertinoSwitch(
+                        checked = settings.showHeaderSearch,
+                        modifier = Modifier.semantics { contentDescription = "显示顶部搜索栏" },
+                        onCheckedChange = { enabled -> settingsStore.update { it.copy(showHeaderSearch = enabled) } }
+                    )
+                }
+            )
+            CupertinoListRow(
                 title = "拉伸视频填满屏幕",
                 subtitle = "开启后铺满播放区域，画面可能变形。关闭后按原比例播放。",
                 showDivider = false,
@@ -157,6 +169,34 @@ internal fun SettingsScreen(
                     )
                 }
             )
+        }
+
+        CupertinoGroupedSection(
+            header = "片源管理", glass = true,
+            footer = "切换菜单只显示已开启的片源，至少保留一个。"
+        ) {
+            val enabledSources = settings.enabledSources
+            AppMode.entries.forEach { source ->
+                val checked = source in enabledSources
+                CupertinoListRow(
+                    title = source.label,
+                    showDivider = source != AppMode.entries.last(),
+                    trailing = {
+                        CupertinoSwitch(
+                            checked = checked,
+                            enabled = !checked || enabledSources.size > 1,
+                            modifier = Modifier.semantics { contentDescription = "片源 ${source.label}" },
+                            onCheckedChange = { enabled ->
+                                settingsStore.update {
+                                    val hidden = if (enabled) it.hiddenSourceIds - source.sourceId
+                                        else it.hiddenSourceIds + source.sourceId
+                                    it.copy(hiddenSourceIds = hidden)
+                                }
+                            }
+                        )
+                    }
+                )
+            }
         }
 
         CupertinoGroupedSection(
