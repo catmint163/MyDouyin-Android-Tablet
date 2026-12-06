@@ -1382,7 +1382,7 @@ internal fun DouyinFullScreenSinglePlayer(
 }
 
 @Composable
-private fun DouyinLivePlayerOverlay(
+internal fun DouyinLivePlayerOverlay(
     repo: CoreRepository,
     room: DyVideo,
     onClose: () -> Unit

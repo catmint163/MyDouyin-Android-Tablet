@@ -1,8 +1,13 @@
 package dev.margbug.mydouyin.ui.components
 
 import java.text.SimpleDateFormat
+import java.time.Instant
+import java.time.ZoneId
 import java.util.Date
 import java.util.Locale
+
+internal fun formatPublishDate(ms: Long): String =
+    Instant.ofEpochMilli(ms).atZone(ZoneId.systemDefault()).toLocalDate().toString()
 
 fun formatCount(n: Long): String {
     return when {

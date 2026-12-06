@@ -13,8 +13,8 @@ android {
         applicationId = "dev.margbug.mydouyin.android"
         minSdk = 26
         targetSdk = 35
-        versionCode = 9
-        versionName = "0.2.77-dy-live-fix"
+        versionCode = providers.gradleProperty("myDouyinVersionCode").map(String::toInt).getOrElse(9)
+        versionName = providers.gradleProperty("myDouyinVersionName").getOrElse("0.2.77-dy-live-fix")
 
         ndk {
             abiFilters += listOf("arm64-v8a")

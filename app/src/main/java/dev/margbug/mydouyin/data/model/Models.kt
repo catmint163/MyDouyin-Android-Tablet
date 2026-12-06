@@ -142,6 +142,14 @@ data class DyVideoListResponse(
 )
 
 @Serializable
+internal data class DySearchResponse(
+    val items: List<DyVideo> = emptyList(),
+    val cursor: Int = 0,
+    val searchId: String = "",
+    val hasMore: Boolean = false
+)
+
+@Serializable
 data class DyUserPosts(
     val items: List<DyVideo> = emptyList(),
     val cursor: String = "",

@@ -2,6 +2,8 @@ package dev.margbug.mydouyin.ui.screens
 
 import android.app.Activity
 import android.content.res.Configuration
+import android.os.SystemClock
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
@@ -19,9 +21,11 @@ import androidx.compose.material.icons.filled.TrackChanges
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.LocalFireDepartment
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
@@ -30,18 +34,23 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
 import dev.margbug.mydouyin.core.CoreManager
 import dev.margbug.mydouyin.core.CoreState
 import dev.margbug.mydouyin.data.CoreRepository
+import dev.margbug.mydouyin.data.GitHubUpdates
 import dev.margbug.mydouyin.data.PlatformCard
 import dev.margbug.mydouyin.data.PlatformCore
 import dev.margbug.mydouyin.data.SettingsStore
+import dev.margbug.mydouyin.data.UpdateStatus
 import dev.margbug.mydouyin.data.model.DyVideo
 import dev.margbug.mydouyin.ui.components.LocalAutoHidePlaybackControls
 import dev.margbug.mydouyin.ui.components.LocalStretchVideoToFill
@@ -70,6 +79,7 @@ private sealed interface OverlayRoute {
     data class Account(val mode: AppMode, val account: SourceAccount) : OverlayRoute
     data class DouyinAuthor(val video: DyVideo, val followRequested: Boolean, val own: Boolean = false) : OverlayRoute
     data class DouyinAuthorVideo(val video: DyVideo, val author: DouyinAuthor) : OverlayRoute
+    data class DouyinSearchPlayer(val video: DyVideo) : OverlayRoute
     data class HongguoPlayer(val seriesId: String, val episodeIndex: Int) : OverlayRoute
     data class BiliPlayer(val bvid: String, val cid: Long) : OverlayRoute
     data class PlatformPlayer(val card: PlatformCard, val returnTo: OverlayRoute = None) : OverlayRoute
@@ -89,6 +99,7 @@ fun MainShell(
     var rootTab by remember { mutableStateOf(RootTab.HOME) }
     var overlay by remember { mutableStateOf<OverlayRoute>(OverlayRoute.None) }
     val context = LocalContext.current
+    val uriHandler = LocalUriHandler.current
     var account by remember(activeMode) { mutableStateOf<SourceAccount?>(null) }
     var accountRevision by remember { mutableIntStateOf(0) }
     var loginMode by remember { mutableStateOf<AppMode?>(null) }
@@ -123,6 +134,27 @@ fun MainShell(
 
     val hazeState = remember { HazeState() }
     val scope = rememberCoroutineScope()
+    var updateStatus by remember { mutableStateOf<UpdateStatus?>(null) }
+    var updateNotice by remember { mutableStateOf<UpdateStatus.Available?>(null) }
+    var lastUpdateCheck by remember { mutableLongStateOf(-1L) }
+
+    fun checkForUpdates() {
+        if (updateStatus == UpdateStatus.Checking) return
+        lastUpdateCheck = SystemClock.elapsedRealtime()
+        updateStatus = UpdateStatus.Checking
+        scope.launch {
+            val result = GitHubUpdates.check()
+            updateStatus = result
+            updateNotice = result as? UpdateStatus.Available
+        }
+    }
+
+    LifecycleEventEffect(Lifecycle.Event.ON_START) {
+        if (lastUpdateCheck < 0 || SystemClock.elapsedRealtime() - lastUpdateCheck >= 60 * 60 * 1000L) {
+            checkForUpdates()
+        }
+    }
+
     val focus = LocalFocusManager.current
     val configuration = LocalConfiguration.current
     val density = LocalDensity.current
@@ -290,6 +322,7 @@ fun MainShell(
                         }
                     }
                     is CoreState.Ready -> {
+                        val searchResults = key(rootTab) { rememberSourceSearchResults(activeMode, repo) }
                         when (val ov = overlay) {
                             OverlayRoute.DouyinLogin -> DouyinLoginScreen(
                                 repo = repo,
@@ -338,6 +371,16 @@ fun MainShell(
                             is OverlayRoute.DouyinAuthorVideo -> DouyinFullScreenSinglePlayer(
                                 repo = repo, settings = settings, video = ov.video, onClose = { overlay = ov.author }
                             )
+                            is OverlayRoute.DouyinSearchPlayer -> {
+                                val close = { overlay = OverlayRoute.None }
+                                if (ov.video.isLive) {
+                                    DouyinLivePlayerOverlay(repo = repo, room = ov.video, onClose = close)
+                                } else {
+                                    DouyinFullScreenSinglePlayer(
+                                        repo = repo, settings = settings, video = ov.video, onClose = close
+                                    )
+                                }
+                            }
                             is OverlayRoute.HongguoPlayer -> HongguoPlayerScreen(
                                 repo = repo,
                                 settings = settings,
@@ -436,13 +479,13 @@ fun MainShell(
                                             }
                                             RootTab.SEARCH -> SearchScreen(
                                                 mode = activeMode,
-                                                repo = repo,
                                                 state = sessionState.search,
+                                                searchResults = searchResults,
                                                 focusRequest = searchFocusRequest,
                                                 onSearchFocused = { searchFocusRequest = 0 },
                                                 submitRequest = searchSubmitRequest,
                                                 onSearchSubmitted = { searchSubmitRequest = 0 },
-                                                onOpenDouyinVideo = ::openDouyinVideoInFeed,
+                                                onOpenDouyinVideo = { overlay = OverlayRoute.DouyinSearchPlayer(it) },
                                                 onOpenPlatformVideo = { overlay = OverlayRoute.PlatformPlayer(it) },
                                                 onDouyinLogin = { overlay = OverlayRoute.DouyinLogin },
                                                 onOpenHongguoSeries = { sid, ep ->
@@ -484,7 +527,9 @@ fun MainShell(
                                             )
                                             RootTab.MINE -> SettingsScreen(
                                                 settingsStore = settingsStore,
-                                                settings = settings
+                                                settings = settings,
+                                                updateStatus = updateStatus,
+                                                onCheckForUpdates = ::checkForUpdates
                                             )
                                         }
                                     }
@@ -572,6 +617,26 @@ fun MainShell(
                 PlatformConfiguration(AppMode.TVBOX,
                     onDismiss = { managingSubscriptions = false },
                     onSaved = { subscriptionsRevision++ })
+            }
+            val release = updateNotice
+            if (release != null && overlay == OverlayRoute.None && !hasInnerFullScreenOverlay &&
+                loginMode == null && !managingSubscriptions
+            ) {
+                AlertDialog(
+                    onDismissRequest = { updateNotice = null },
+                    title = { Text("发现新版本 ${release.tag}") },
+                    text = { Text("在 GitHub 发布页查看更新说明并下载 APK。") },
+                    confirmButton = {
+                        TextButton(onClick = {
+                            runCatching { uriHandler.openUri(release.releaseUrl) }.onSuccess {
+                                updateNotice = null
+                            }.onFailure {
+                                Toast.makeText(context, "无法打开 GitHub 发布页", Toast.LENGTH_SHORT).show()
+                            }
+                        }) { Text("查看发布") }
+                    },
+                    dismissButton = { TextButton(onClick = { updateNotice = null }) { Text("稍后") } }
+                )
             }
         }
     }

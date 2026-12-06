@@ -57,23 +57,23 @@ private val DarkCupertino = CupertinoColors(
     glassBorder = Color(0x28FFFFFF),
     separator = Color(0x33545458),
     label = Color(0xFFFFFFFF),
-    secondaryLabel = Color(0x99EBEBF5),
+    secondaryLabel = Color(0xFFB0B6C4),
     tertiaryLabel = Color(0x4DEBEBF5),
     accent = Color(0xFFFF2D55)
 )
 
 private val LightCupertino = CupertinoColors(
     isDark = false,
-    background = Color(0xFFF2F2F7),
+    background = Color(0xFFF0F3F8),
     secondaryBackground = Color(0xFFFFFFFF),
-    groupedBackground = Color(0xFFF2F2F7),
+    groupedBackground = Color(0xFFF0F3F8),
     cardBackground = Color(0xFFFFFFFF),
     glassFill = Color(0xD9FFFFFF),
-    glassBorder = Color(0x1A000000),
-    separator = Color(0x333C3C43),
-    label = Color(0xFF000000),
-    secondaryLabel = Color(0x993C3C43),
-    tertiaryLabel = Color(0x4D3C3C43),
+    glassBorder = Color(0x28546787),
+    separator = Color(0x30546787),
+    label = Color(0xFF172033),
+    secondaryLabel = Color(0xFF536076),
+    tertiaryLabel = Color(0xFF66758C),
     accent = Color(0xFFFF2D55)
 )
 

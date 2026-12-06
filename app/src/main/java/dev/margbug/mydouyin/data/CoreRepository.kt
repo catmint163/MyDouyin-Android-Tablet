@@ -129,9 +129,9 @@ class CoreRepository {
     internal suspend fun dyDramaPage(page: Int): List<DyVideo> =
         get<DyVideoListResponse>("/api/dy/picks?tab=300214&page=$page").items
 
-    suspend fun dySearch(q: String, reset: Boolean = false): List<DyVideo> {
+    internal suspend fun dySearch(q: String, cursor: Int, searchId: String): DySearchResponse {
         try {
-            return get<DyVideoListResponse>("/api/dy/search?q=${enc(q)}&reset=${if (reset) 1 else 0}").items
+            return get("/api/dy/search?q=${enc(q)}&cursor=$cursor&searchId=${enc(searchId)}")
         } catch (failure: IllegalStateException) {
             // The same upstream status is handled by MyDouyin's desktop search.
             if (failure.message.orEmpty().contains("status 2483")) throw DouyinSearchLoginRequired()

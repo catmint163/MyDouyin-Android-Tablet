@@ -5,39 +5,52 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.provider.Settings
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import dev.margbug.mydouyin.BuildConfig
 import dev.margbug.mydouyin.core.CoreManager
 import dev.margbug.mydouyin.core.CoreState
 import dev.margbug.mydouyin.data.AppSettings
 import dev.margbug.mydouyin.data.DEFAULT_INTERFACE_SCALE
 import dev.margbug.mydouyin.data.INTERFACE_SCALE_RANGE
+import dev.margbug.mydouyin.data.PROJECT_URL
 import dev.margbug.mydouyin.data.SettingsStore
 import dev.margbug.mydouyin.data.ThemeMode
+import dev.margbug.mydouyin.data.UpdateStatus
 import dev.margbug.mydouyin.ui.cupertino.CupertinoGroupedSection
 import dev.margbug.mydouyin.ui.cupertino.CupertinoListRow
 import dev.margbug.mydouyin.ui.cupertino.CupertinoSwitch
 import dev.margbug.mydouyin.ui.cupertino.LiquidGlassSegmentedControl
 import dev.margbug.mydouyin.ui.theme.LocalCupertinoColors
+import java.util.Locale
 
 @Composable
-fun SettingsScreen(
+internal fun SettingsScreen(
     settingsStore: SettingsStore,
-    settings: AppSettings
+    settings: AppSettings,
+    updateStatus: UpdateStatus?,
+    onCheckForUpdates: () -> Unit
 ) {
     val c = LocalCupertinoColors.current
     val tabletLayout = LocalTabletLayout.current
@@ -57,17 +70,20 @@ fun SettingsScreen(
     }
 
     Column(
-        verticalArrangement = Arrangement.spacedBy(20.dp),
+        verticalArrangement = Arrangement.spacedBy(22.dp),
         modifier = Modifier
             .fillMaxSize()
             .background(c.background)
             .statusBarsPadding()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 12.dp)
+            .padding(horizontal = 16.dp, vertical = 16.dp)
+            .wrapContentWidth()
+            .widthIn(max = 800.dp)
+            .fillMaxWidth()
     ) {
         Text("设置", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, color = c.label)
 
-        CupertinoGroupedSection(header = "外观") {
+        CupertinoGroupedSection(header = "外观", glass = true) {
             Row(
                 modifier = Modifier.fillMaxWidth().padding(start = 14.dp, end = 6.dp, top = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -145,6 +161,7 @@ fun SettingsScreen(
 
         CupertinoGroupedSection(
             header = "抖音画质",
+            glass = true,
             footer = "手动选择的档位会作为后续视频的画质上限。没有该档位时，会选用可用的较低档位。"
         ) {
             CupertinoListRow(
@@ -164,6 +181,7 @@ fun SettingsScreen(
 
         CupertinoGroupedSection(
             header = "后台播放与 OPPO 流体云",
+            glass = true,
             footer = "通过系统 Media3 MediaSession 媒体会话接入 ColorOS 流体云胶囊与锁屏媒体卡片，切出桌面或锁屏时可继续播放音频并切换上下集。"
         ) {
             CupertinoListRow(
@@ -200,10 +218,7 @@ fun SettingsScreen(
             )
         }
 
-        CupertinoGroupedSection(
-            header = "120Hz 弹幕引擎与播放",
-            footer = "采用 VSYNC 零重组渲染与防碰撞分轨算法，高刷屏幕下无卡顿、无重叠。"
-        ) {
+        CupertinoGroupedSection(header = "弹幕", glass = true) {
             CupertinoListRow(
                 title = "默认开启弹幕",
                 icon = Icons.Default.Subtitles,
@@ -215,71 +230,39 @@ fun SettingsScreen(
                     )
                 }
             )
-            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
-                Text("弹幕透明度 ${(settings.danmakuOpacity * 100).toInt()}%", style = MaterialTheme.typography.bodySmall, color = c.secondaryLabel)
-                Slider(
+            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                SettingsSlider(
+                    label = "弹幕透明度",
+                    displayValue = "${(settings.danmakuOpacity * 100).toInt()}%",
                     value = settings.danmakuOpacity,
                     onValueChange = { v -> settingsStore.update { it.copy(danmakuOpacity = v) } },
-                    valueRange = 0.25f..1.0f,
-                    colors = SliderDefaults.colors(thumbColor = c.label, activeTrackColor = c.systemBlue)
+                    valueRange = 0.25f..1.0f
                 )
-                Text("弹幕字号比例 ${String.format("%.1f", settings.danmakuFontScale)}x", style = MaterialTheme.typography.bodySmall, color = c.secondaryLabel)
-                Slider(
+                SettingsSlider(
+                    label = "弹幕字号比例",
+                    displayValue = String.format(Locale.getDefault(), "%.1f×", settings.danmakuFontScale),
                     value = settings.danmakuFontScale,
                     onValueChange = { v -> settingsStore.update { it.copy(danmakuFontScale = v) } },
-                    valueRange = 0.75f..1.35f,
-                    colors = SliderDefaults.colors(thumbColor = c.label, activeTrackColor = c.systemBlue)
+                    valueRange = 0.75f..1.35f
                 )
-                Text("弹幕滚动速度 ${String.format("%.1f", settings.danmakuSpeed)}x", style = MaterialTheme.typography.bodySmall, color = c.secondaryLabel)
-                Slider(
+                SettingsSlider(
+                    label = "弹幕滚动速度",
+                    displayValue = String.format(Locale.getDefault(), "%.1f×", settings.danmakuSpeed),
                     value = settings.danmakuSpeed,
                     onValueChange = { v -> settingsStore.update { it.copy(danmakuSpeed = v) } },
-                    valueRange = 0.65f..1.6f,
-                    colors = SliderDefaults.colors(thumbColor = c.label, activeTrackColor = c.systemBlue)
+                    valueRange = 0.65f..1.6f
                 )
-                Text("弹幕显示区域 ${(settings.danmakuAreaRatio * 100).toInt()}%", style = MaterialTheme.typography.bodySmall, color = c.secondaryLabel)
-                Slider(
+                SettingsSlider(
+                    label = "弹幕显示区域",
+                    displayValue = "${(settings.danmakuAreaRatio * 100).toInt()}%",
                     value = settings.danmakuAreaRatio,
                     onValueChange = { v -> settingsStore.update { it.copy(danmakuAreaRatio = v) } },
-                    valueRange = 0.30f..1.0f,
-                    colors = SliderDefaults.colors(thumbColor = c.label, activeTrackColor = c.systemBlue)
-                )
-            }
-            HorizontalDivider(thickness = 0.5.dp, color = c.separator, modifier = Modifier.padding(start = 16.dp))
-            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("默认播放倍速", style = MaterialTheme.typography.bodyMedium, color = c.label, fontWeight = FontWeight.Medium)
-                val speeds = listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
-                val selIdx = speeds.indexOf(settings.defaultSpeed).coerceAtLeast(1)
-                LiquidGlassSegmentedControl(
-                    items = speeds,
-                    selectedIndex = selIdx,
-                    labelOf = { "${it}x" },
-                    onSelect = { idx ->
-                        settingsStore.update { it.copy(defaultSpeed = speeds[idx]) }
-                    },
-                    height = 36.dp,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-            HorizontalDivider(thickness = 0.5.dp, color = c.separator, modifier = Modifier.padding(start = 16.dp))
-            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("B站默认清晰度", style = MaterialTheme.typography.bodyMedium, color = c.label, fontWeight = FontWeight.Medium)
-                val qnOptions = remember { listOf(32 to "480P", 64 to "720P", 80 to "1080P", 112 to "1080P+") }
-                val qnIdx = qnOptions.indexOfFirst { it.first == settings.biliPreferredQn }.coerceAtLeast(2)
-                LiquidGlassSegmentedControl(
-                    items = qnOptions,
-                    selectedIndex = qnIdx,
-                    labelOf = { it.second },
-                    onSelect = { idx ->
-                        settingsStore.update { it.copy(biliPreferredQn = qnOptions[idx].first) }
-                    },
-                    height = 36.dp,
-                    modifier = Modifier.fillMaxWidth()
+                    valueRange = 0.30f..1.0f
                 )
             }
         }
 
-        CupertinoGroupedSection(header = "底层内核诊断（跨平台 Rust C-ABI）") {
+        CupertinoGroupedSection(header = "内核诊断", glass = true) {
             val statusStr = when (val s = coreState) {
                 is CoreState.Ready -> "127.0.0.1:${s.port} · ${s.engine}"
                 is CoreState.Error -> "异常：${s.message}"
@@ -317,7 +300,117 @@ fun SettingsScreen(
             )
         }
 
+        CupertinoGroupedSection(header = "应用更新", glass = true) {
+            val status = when (updateStatus) {
+                UpdateStatus.Checking -> "正在检查 GitHub Releases…"
+                UpdateStatus.Current -> "已是最新版本"
+                is UpdateStatus.Available -> "发现新版本 ${updateStatus.tag}"
+                is UpdateStatus.Unavailable -> updateStatus.message
+                null -> "启动时自动检查 GitHub Releases"
+            }
+            CupertinoListRow(
+                title = "检查更新",
+                subtitle = "当前 ${BuildConfig.VERSION_NAME} · $status",
+                icon = Icons.Default.SystemUpdate,
+                iconBgColor = c.systemBlue,
+                showChevron = true,
+                onClick = onCheckForUpdates.takeUnless { updateStatus == UpdateStatus.Checking }
+            )
+            SettingsLinkRow(
+                title = "GitHub 发布页",
+                icon = Icons.Default.NewReleases,
+                url = "$PROJECT_URL/releases",
+                showDivider = false
+            )
+        }
+
+        CupertinoGroupedSection(header = "关于 MyDouyin", glass = true) {
+            SettingsLinkRow(
+                title = "MyDouyin Android 平板版",
+                subtitle = "面向 Android 平板的多源视频客户端，支持横竖屏布局、弹幕和原生播放。",
+                icon = Icons.Default.Code,
+                url = PROJECT_URL
+            )
+            SettingsLinkRow(
+                title = "065021 / MyDouyin-Android",
+                subtitle = "Android 客户端与协议实现基础",
+                icon = Icons.Default.PhoneAndroid,
+                url = "https://github.com/065021/MyDouyin-Android"
+            )
+            SettingsLinkRow(
+                title = "margbug01 / MyDouyin",
+                subtitle = "桌面布局、平台图标与多源核心参考",
+                icon = Icons.Default.DesktopWindows,
+                url = "https://github.com/margbug01/MyDouyin"
+            )
+            SettingsLinkRow(
+                title = "开发者酷安主页",
+                icon = Icons.Default.PersonOutline,
+                url = "https://www.coolapk.com/u/19926680?from=qr",
+                showDivider = false
+            )
+        }
+
         Spacer(Modifier.navigationBarsPadding().height(if (tabletLayout) 20.dp else 104.dp))
     }
+}
 
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SettingsSlider(
+    label: String,
+    displayValue: String,
+    value: Float,
+    valueRange: ClosedFloatingPointRange<Float>,
+    onValueChange: (Float) -> Unit
+) {
+    val c = LocalCupertinoColors.current
+    val sliderColors = SliderDefaults.colors(
+        activeTrackColor = c.systemBlue,
+        inactiveTrackColor = c.separator
+    )
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        Text(label, style = MaterialTheme.typography.bodyMedium, color = c.label)
+        Text(displayValue, style = MaterialTheme.typography.labelLarge, color = c.secondaryLabel)
+    }
+    Slider(
+        value = value,
+        onValueChange = onValueChange,
+        modifier = Modifier.semantics { contentDescription = label },
+        valueRange = valueRange,
+        colors = sliderColors,
+        thumb = { Box(Modifier.size(16.dp).background(c.systemBlue, CircleShape)) },
+        track = {
+            SliderDefaults.Track(
+                sliderState = it, modifier = Modifier.height(4.dp), colors = sliderColors,
+                thumbTrackGapSize = 0.dp, drawStopIndicator = null
+            )
+        }
+    )
+}
+
+@Composable
+private fun SettingsLinkRow(
+    title: String,
+    icon: ImageVector,
+    url: String,
+    subtitle: String? = null,
+    showDivider: Boolean = true
+) {
+    val c = LocalCupertinoColors.current
+    val uriHandler = LocalUriHandler.current
+    val context = LocalContext.current
+    CupertinoListRow(
+        title = title,
+        subtitle = subtitle,
+        icon = icon,
+        iconBgColor = c.systemIndigo,
+        showDivider = showDivider,
+        onClick = {
+            runCatching { uriHandler.openUri(url) }.onFailure {
+                Toast.makeText(context, "无法打开链接", Toast.LENGTH_SHORT).show()
+            }
+        },
+        trailing = { Icon(Icons.AutoMirrored.Filled.OpenInNew, null, Modifier.size(18.dp), tint = c.secondaryLabel) }
+    )
 }

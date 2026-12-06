@@ -351,6 +351,9 @@ struct SearchResetQuery {
     q: String,
     #[serde(default)]
     reset: String,
+    cursor: Option<i32>,
+    #[serde(default, rename = "searchId")]
+    search_id: String,
 }
 
 async fn handle_dy_search(State(st): State<AppState>, Query(q): Query<SearchResetQuery>) -> Response {
@@ -358,8 +361,12 @@ async fn handle_dy_search(State(st): State<AppState>, Query(q): Query<SearchRese
     if kw.is_empty() {
         return err_json(StatusCode::BAD_REQUEST, "missing q");
     }
-    match st.dy.search(kw, q.reset == "1").await {
-        Ok(items) => Json(json!({ "items": items })).into_response(),
+    let result = match q.cursor {
+        Some(cursor) => st.dy.search_page(kw, cursor, &q.search_id).await,
+        None => st.dy.search(kw, q.reset == "1").await,
+    };
+    match result {
+        Ok(page) => Json(page).into_response(),
         Err(e) => err_json(StatusCode::BAD_GATEWAY, e),
     }
 }
@@ -1034,7 +1041,7 @@ async fn handle_hub_search(State(st): State<AppState>, Query(q): Query<HubSearch
         if !want_dy {
             return Ok(Vec::new());
         }
-        st.dy.search(&kw, true).await
+        st.dy.search_page(&kw, 0, "").await.map(|page| page.items)
     };
     let bili_fut = async {
         if !want_bili {

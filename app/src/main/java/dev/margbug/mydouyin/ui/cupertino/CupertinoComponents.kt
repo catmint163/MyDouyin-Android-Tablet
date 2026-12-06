@@ -24,6 +24,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
@@ -260,24 +261,33 @@ fun CupertinoGroupedSection(
     header: String? = null,
     footer: String? = null,
     modifier: Modifier = Modifier,
+    glass: Boolean = false,
     content: @Composable ColumnScope.() -> Unit
 ) {
     val c = LocalCupertinoColors.current
+    val shape = RoundedCornerShape(if (glass) 20.dp else 14.dp)
+    val surface = if (glass) {
+        val top = if (c.isDark) Color(0xFF242833) else Color.White
+        val bottom = if (c.isDark) Color(0xFF181B22) else Color(0xFFF7F9FC)
+        Modifier.background(Brush.verticalGradient(listOf(top, bottom)))
+    } else {
+        Modifier.background(c.cardBackground)
+    }
     Column(modifier = modifier.fillMaxWidth()) {
         if (!header.isNullOrBlank()) {
             Text(
                 text = header,
                 color = c.secondaryLabel,
-                style = MaterialTheme.typography.labelMedium,
-                modifier = Modifier.padding(start = 16.dp, bottom = 6.dp)
+                style = if (glass) MaterialTheme.typography.labelLarge else MaterialTheme.typography.labelMedium,
+                modifier = Modifier.padding(start = 16.dp, bottom = if (glass) 8.dp else 6.dp)
             )
         }
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(14.dp))
-                .background(c.cardBackground)
-                .border(0.5.dp, c.glassBorder, RoundedCornerShape(14.dp)),
+                .clip(shape)
+                .then(surface)
+                .border(0.5.dp, c.glassBorder, shape),
             content = content
         )
         if (!footer.isNullOrBlank()) {

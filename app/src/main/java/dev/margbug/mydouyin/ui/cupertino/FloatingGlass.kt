@@ -36,7 +36,11 @@ internal fun FloatingGlass(
     val dark = onMedia || LocalCupertinoColors.current.isDark
     val glassEnabled = LocalLiquidGlassEnabled.current
     val haze = LocalHazeState.current
-    val base = if (dark) Color(0xFF111419) else Color(0xFFF7F9FD)
+    val base = when {
+        onMedia -> Color(0xFF111419)
+        dark -> Color(0xFF1B202A)
+        else -> Color(0xFFF8FAFF)
+    }
     val tint = base.copy(alpha = when {
         panel && dark -> 0.55f
         panel -> 0.71f
@@ -68,12 +72,16 @@ internal fun FloatingGlass(
     } else {
         Modifier.background(base.copy(alpha = if (panel) 0.95f else 0.78f))
     }
-    val edge = Brush.linearGradient(
-        0f to Color.White.copy(alpha = if (selected) 0.57f else 0.39f),
-        0.43f to Color.White.copy(alpha = 0.10f),
-        0.74f to Color.White.copy(alpha = 0.18f),
-        1f to if (selected && glassEnabled) Color(0x826D9EC5) else Color.White.copy(alpha = 0.29f)
-    )
+    val edge = if (dark) {
+        Brush.linearGradient(
+            0f to Color.White.copy(alpha = if (selected) 0.57f else 0.39f),
+            0.43f to Color.White.copy(alpha = 0.10f),
+            0.74f to Color.White.copy(alpha = 0.18f),
+            1f to if (selected && glassEnabled) Color(0x826D9EC5) else Color.White.copy(alpha = 0.29f)
+        )
+    } else {
+        Brush.verticalGradient(listOf(Color.White, Color(0x40647490)))
+    }
     Box(
         modifier.clip(shape).then(backdrop)
             .background(Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.075f), Color.Transparent)))

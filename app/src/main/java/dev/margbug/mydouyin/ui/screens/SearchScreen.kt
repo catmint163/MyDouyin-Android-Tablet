@@ -3,6 +3,8 @@ package dev.margbug.mydouyin.ui.screens
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.text.KeyboardActions
@@ -27,24 +29,131 @@ import dev.margbug.mydouyin.data.DouyinSearchLoginRequired
 import dev.margbug.mydouyin.data.PlatformCard
 import dev.margbug.mydouyin.data.PlatformCore
 import dev.margbug.mydouyin.data.model.DyVideo
+import dev.margbug.mydouyin.ui.components.formatCount
+import dev.margbug.mydouyin.ui.components.formatDuration
+import dev.margbug.mydouyin.ui.components.formatPublishDate
 import dev.margbug.mydouyin.ui.state.SearchSessionState
 import dev.margbug.mydouyin.ui.theme.AppMode
 import dev.margbug.mydouyin.ui.theme.LocalCupertinoColors
 import kotlinx.coroutines.CancellationException
 
-private data class SourceSearchHit(
+internal sealed interface SearchDestination {
+    data class Douyin(val video: DyVideo) : SearchDestination
+    data class Hongguo(val seriesId: String) : SearchDestination
+    data class Bili(val bvid: String, val cid: Long) : SearchDestination
+    data class Platform(val card: PlatformCard) : SearchDestination
+}
+
+internal data class SourceSearchHit(
     val title: String,
     val subtitle: String,
     val imageUrl: String?,
     val ratio: Float,
-    val open: () -> Unit
+    val destination: SearchDestination
 )
+
+internal data class DouyinSearchCursor(val offset: Int, val searchId: String)
+
+@Stable
+internal class SourceSearchResults {
+    var submitted by mutableStateOf("")
+        private set
+    var request by mutableIntStateOf(0)
+        private set
+    var results by mutableStateOf<List<SourceSearchHit>>(emptyList())
+    var loading by mutableStateOf(false)
+    var loadingMore by mutableStateOf(false)
+    var error by mutableStateOf<String?>(null)
+    var needsLogin by mutableStateOf(false)
+    var nextDouyinPage by mutableStateOf<DouyinSearchCursor?>(null)
+    var grid by mutableStateOf(LazyGridState())
+        private set
+
+    fun submit(query: String) {
+        submitted = query
+        grid = LazyGridState()
+        results = emptyList()
+        nextDouyinPage = null
+        error = null
+        needsLogin = false
+        loading = true
+        loadingMore = false
+        request++
+    }
+
+    fun loadMore() {
+        if (loading || loadingMore || nextDouyinPage == null || needsLogin) return
+        error = null
+        loadingMore = true
+        request++
+    }
+}
+
+private fun DyVideo.toSearchHit() = SourceSearchHit(
+    desc.ifBlank { author }, author.takeIf { it.isNotBlank() }?.let { "@$it" }.orEmpty(),
+    CoreManager.imageUrl("dy", wideCover.ifBlank { cover.ifBlank { poster } }),
+    4f / 3f, SearchDestination.Douyin(this)
+)
+
+@Composable
+internal fun rememberSourceSearchResults(mode: AppMode, repo: CoreRepository): SourceSearchResults {
+    val context = LocalContext.current
+    val state = remember(mode) { SourceSearchResults() }
+    val request = state.request
+    LaunchedEffect(state, request) {
+        if (request == 0 || request != state.request) return@LaunchedEffect
+        try {
+            val submitted = state.submitted
+            val results = when (mode) {
+                AppMode.DOUYIN -> {
+                    val cursor = state.nextDouyinPage
+                    val page = repo.dySearch(submitted, cursor?.offset ?: 0, cursor?.searchId.orEmpty())
+                    if (request != state.request) return@LaunchedEffect
+                    state.nextDouyinPage = if (page.hasMore) DouyinSearchCursor(page.cursor, page.searchId) else null
+                    val seen = state.results.mapNotNull {
+                        (it.destination as? SearchDestination.Douyin)?.video?.id
+                    }.toHashSet()
+                    state.results + page.items.filter { seen.add(it.id) }.map { it.toSearchHit() }
+                }
+                AppMode.HONGGUO -> repo.hgSearch(submitted).items.map { series ->
+                    SourceSearchHit(series.title, series.displayStatus, CoreManager.imageUrl("hg", series.coverUrl),
+                        3f / 4f, SearchDestination.Hongguo(series.id))
+                }
+                AppMode.BILI -> repo.biliSearch(submitted).items.map { video ->
+                    SourceSearchHit(video.title, video.author, CoreManager.imageUrl("bili", video.cover),
+                        16f / 9f, SearchDestination.Bili(video.bvid, video.cid))
+                }
+                else -> {
+                    val core = PlatformCore.get(context)
+                    core.search(mode.sourceId, submitted).map { card ->
+                        SourceSearchHit(card.title, card.author.ifBlank { card.subtitle }, core.imageUrl(card),
+                            card.coverRatio, SearchDestination.Platform(card))
+                    }
+                }
+            }
+            if (request == state.request) state.results = results
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            if (request == state.request) {
+                state.needsLogin = failure is DouyinSearchLoginRequired
+                state.error = failure.message ?: "搜索失败"
+            }
+        } finally {
+            if (request == state.request) {
+                state.loading = false
+                state.loadingMore = false
+            }
+        }
+    }
+    return state
+}
 
 @Composable
 internal fun SearchScreen(
     mode: AppMode,
-    repo: CoreRepository,
     state: SearchSessionState,
+    searchResults: SourceSearchResults,
     onOpenDouyinVideo: (DyVideo) -> Unit,
     onOpenHongguoSeries: (String, Int) -> Unit,
     onOpenBiliVideo: (String, Long) -> Unit,
@@ -56,24 +165,21 @@ internal fun SearchScreen(
     onSearchSubmitted: () -> Unit = {}
 ) {
     val colors = LocalCupertinoColors.current
-    val context = LocalContext.current
     val focusRequester = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
     val focus = LocalFocusManager.current
-    var submitted by remember(mode) { mutableStateOf("") }
-    var request by remember(mode) { mutableIntStateOf(0) }
-    var results by remember(mode) { mutableStateOf<List<SourceSearchHit>>(emptyList()) }
-    var loading by remember(mode) { mutableStateOf(false) }
-    var error by remember(mode) { mutableStateOf<String?>(null) }
-    var needsLogin by remember(mode) { mutableStateOf(false) }
+    val submitted = searchResults.submitted
+    val results = searchResults.results
+    val loading = searchResults.loading
+    val error = searchResults.error
+    val grid = searchResults.grid
 
     fun search() {
         val query = state.query.trim()
         if (query.isEmpty()) return
         focus.clearFocus()
         keyboard?.hide()
-        submitted = query
-        request++
+        searchResults.submit(query)
     }
 
     LaunchedEffect(submitRequest) {
@@ -91,45 +197,19 @@ internal fun SearchScreen(
         }
     }
 
-    LaunchedEffect(mode, request) {
-        if (request == 0) return@LaunchedEffect
-        loading = true
-        error = null
-        needsLogin = false
-        results = emptyList()
-        try {
-            results = when (mode) {
-                AppMode.DOUYIN -> repo.dySearch(submitted, reset = true).map { video ->
-                    SourceSearchHit(video.desc.ifBlank { video.author }, video.author,
-                        CoreManager.imageUrl("dy", video.wideCover.ifBlank { video.cover.ifBlank { video.poster } }),
-                        4f / 3f) { onOpenDouyinVideo(video) }
-                }
-                AppMode.HONGGUO -> repo.hgSearch(submitted).items.map { series ->
-                    SourceSearchHit(series.title, series.displayStatus, CoreManager.imageUrl("hg", series.coverUrl), 3f / 4f) {
-                        onOpenHongguoSeries(series.id, 1)
-                    }
-                }
-                AppMode.BILI -> repo.biliSearch(submitted).items.map { video ->
-                    SourceSearchHit(video.title, video.author, CoreManager.imageUrl("bili", video.cover), 16f / 9f) {
-                        onOpenBiliVideo(video.bvid, video.cid)
-                    }
-                }
-                else -> {
-                    val core = PlatformCore.get(context)
-                    core.search(mode.sourceId, submitted).map { card ->
-                        SourceSearchHit(card.title, card.author.ifBlank { card.subtitle }, core.imageUrl(card), card.coverRatio) {
-                            onOpenPlatformVideo(card)
-                        }
-                    }
-                }
+    if (mode == AppMode.DOUYIN) {
+        LaunchedEffect(searchResults, grid) {
+            snapshotFlow {
+                val layout = grid.layoutInfo
+                val resultCount = searchResults.results.size
+                val lastVisible = layout.visibleItemsInfo.lastOrNull()?.index
+                if (searchResults.nextDouyinPage != null && !searchResults.loading && !searchResults.loadingMore &&
+                    searchResults.error == null && layout.totalItemsCount == resultCount + 1 &&
+                    lastVisible != null && lastVisible >= resultCount - 3
+                ) searchResults.request else null
+            }.collect { request ->
+                if (request != null && request == searchResults.request) searchResults.loadMore()
             }
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (failure: Exception) {
-            needsLogin = failure is DouyinSearchLoginRequired
-            error = failure.message ?: "搜索失败"
-        } finally {
-            loading = false
         }
     }
 
@@ -161,14 +241,14 @@ internal fun SearchScreen(
         }
         if (landing) {
             Spacer(Modifier.weight(1f))
-        } else if (loading || error != null || results.isEmpty()) {
+        } else if (loading || (results.isEmpty() && searchResults.nextDouyinPage == null)) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 if (loading) {
                     CircularProgressIndicator(color = colors.accent)
                 } else if (error != null) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(error.orEmpty(), color = colors.secondaryLabel)
-                        if (needsLogin) TextButton(onClick = onDouyinLogin) { Text("登录抖音") }
+                        Text(error, color = colors.secondaryLabel)
+                        if (searchResults.needsLogin) TextButton(onClick = onDouyinLogin) { Text("登录抖音") }
                         else TextButton(onClick = ::search) { Text("重试") }
                     }
                 } else {
@@ -178,16 +258,47 @@ internal fun SearchScreen(
         } else {
             LazyVerticalGrid(
                 columns = GridCells.Adaptive(164.dp),
+                state = grid,
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(top = 16.dp, bottom = 20.dp),
                 horizontalArrangement = Arrangement.spacedBy(14.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
                 items(results) { hit ->
+                    val video = (hit.destination as? SearchDestination.Douyin)?.video
                     DesktopMediaCard(
                         source = "", cover = hit.imageUrl.orEmpty(), title = hit.title,
-                        metadata = hit.subtitle, onClick = hit.open, ratio = hit.ratio
+                        metadata = hit.subtitle,
+                        onClick = {
+                            when (val destination = hit.destination) {
+                                is SearchDestination.Douyin -> onOpenDouyinVideo(destination.video)
+                                is SearchDestination.Hongguo -> onOpenHongguoSeries(destination.seriesId, 1)
+                                is SearchDestination.Bili -> onOpenBiliVideo(destination.bvid, destination.cid)
+                                is SearchDestination.Platform -> onOpenPlatformVideo(destination.card)
+                            }
+                        },
+                        ratio = hit.ratio,
+                        likes = video?.takeUnless { it.isLive }?.let { formatCount(it.likes.toLong()) },
+                        duration = video?.takeIf { !it.isAlbum && !it.isLive && it.durationMs > 0 }
+                            ?.let { formatDuration(it.durationMs) },
+                        publishedDate = video?.createdAt?.takeIf { it > 0 }?.let(::formatPublishDate)
                     )
+                }
+                if (mode == AppMode.DOUYIN) {
+                    item(span = { GridItemSpan(maxLineSpan) }) {
+                        Box(Modifier.fillMaxWidth().heightIn(min = 40.dp), contentAlignment = Alignment.Center) {
+                            when {
+                                searchResults.loadingMore -> CircularProgressIndicator(Modifier.size(24.dp), color = colors.accent)
+                                error != null -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Text(error, color = colors.secondaryLabel)
+                                    if (searchResults.needsLogin) TextButton(onClick = onDouyinLogin) { Text("登录抖音") }
+                                    else TextButton(onClick = searchResults::loadMore) { Text("重试加载") }
+                                }
+                                searchResults.nextDouyinPage != null -> TextButton(onClick = searchResults::loadMore) { Text("加载更多") }
+                                else -> Text("没有更多结果", color = colors.secondaryLabel)
+                            }
+                        }
+                    }
                 }
             }
         }

@@ -198,6 +198,15 @@ pub struct DyHotItem {
     pub value: i64,
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DySearchPage {
+    pub items: Vec<DyVideo>,
+    pub cursor: i32,
+    pub search_id: String,
+    pub has_more: bool,
+}
+
 #[derive(Default)]
 pub struct PagerCursors {
     pub picks: HashMap<i32, i32>,
@@ -535,7 +544,7 @@ impl DouyinClient {
         Ok(parse_videos(&list))
     }
 
-    pub async fn search(&self, keyword: &str, reset: bool) -> Result<Vec<DyVideo>, String> {
+    pub async fn search(&self, keyword: &str, reset: bool) -> Result<DySearchPage, String> {
         let (offset, search_id) = {
             let mut cur = self.cursors.write();
             if reset {
@@ -543,29 +552,41 @@ impl DouyinClient {
             }
             cur.search.get(keyword).cloned().unwrap_or((0, String::new()))
         };
+        let page = self.search_page(keyword, offset, &search_id).await?;
+        self.cursors.write().search.insert(
+            keyword.to_string(),
+            (page.cursor, page.search_id.clone()),
+        );
+        Ok(page)
+    }
+
+    pub async fn search_page(
+        &self,
+        keyword: &str,
+        offset: i32,
+        search_id: &str,
+    ) -> Result<DySearchPage, String> {
         let mut q = format!(
             "search_channel=aweme_video_web&keyword={}&search_source=normal_search&query_correct_type=1&is_filter_search=0&offset={}&count=10",
             url_enc(keyword),
             offset
         );
         if !search_id.is_empty() {
-            q.push_str(&format!("&search_id={}", url_enc(&search_id)));
+            q.push_str(&format!("&search_id={}", url_enc(search_id)));
         }
         let val = self.get_json("GET", "/aweme/v1/web/search/item/", &q).await?;
         if val.pointer("/search_nil_info/search_nil_type").and_then(|v| v.as_str()) == Some("verify_check") {
             return Err("抖音搜索触发验证，请稍后再试或先登录".to_string());
         }
         let next_cursor = val.get("cursor").and_then(|v| v.as_i64()).unwrap_or(offset as i64) as i32;
-        let new_id = val
-            .pointer("/extra/logid")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
-        let final_id = if search_id.is_empty() { new_id } else { search_id };
-        self.cursors
-            .write()
-            .search
-            .insert(keyword.to_string(), (next_cursor, final_id));
+        let search_id = if search_id.is_empty() {
+            val.pointer("/extra/logid").and_then(|v| v.as_str()).unwrap_or("")
+        } else {
+            search_id
+        };
+        let has_more = next_cursor > offset && val.get("has_more").is_some_and(|value|
+            value.as_bool().unwrap_or_else(|| value.as_i64().unwrap_or(0) != 0)
+        );
 
         let mut awemes = Vec::new();
         if let Some(data) = val.get("data").and_then(|v| v.as_array()) {
@@ -575,7 +596,12 @@ impl DouyinClient {
                 }
             }
         }
-        Ok(parse_videos(&awemes))
+        Ok(DySearchPage {
+            items: parse_videos(&awemes),
+            cursor: next_cursor,
+            search_id: search_id.to_string(),
+            has_more,
+        })
     }
 
     pub async fn hot_search(&self) -> Result<Vec<DyHotItem>, String> {
