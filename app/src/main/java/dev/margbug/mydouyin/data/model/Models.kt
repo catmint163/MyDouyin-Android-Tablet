@@ -117,6 +117,7 @@ data class DyVideo(
     val comments: Int = 0,
     val collects: Int = 0,
     val shares: Int = 0,
+    val recommended: Boolean = false,
     val cover: String = "",
     val poster: String = "",
     val wideCover: String = "",
@@ -140,6 +141,41 @@ data class DyVideoListResponse(
     val items: List<DyVideo> = emptyList(),
     val tabs: List<DyTab> = emptyList()
 )
+
+@Serializable
+internal data class DyContact(
+    val id: String = "",
+    val name: String = "",
+    val avatar: String = "",
+    val group: Boolean = false
+)
+
+@Serializable
+internal data class DyMessage(
+    val id: ULong = 0uL,
+    val senderName: String = "",
+    val mine: Boolean = false,
+    val tip: Boolean = false,
+    val text: String = "",
+    val videoId: String = "",
+    val image: String = "",
+    val createdAt: Long = 0L
+)
+
+@Serializable
+internal data class DyChat(val id: String, val peer: DyContact, val messages: List<DyMessage>)
+
+@Serializable
+internal data class DyNotice(
+    val user: DyContact,
+    val action: String,
+    val text: String = "",
+    val videoId: String = "",
+    val createdAt: Long = 0L
+)
+
+@Serializable
+internal data class DyNoticePage(val items: List<DyNotice> = emptyList(), val cursor: Long = 0L)
 
 @Serializable
 internal data class DySearchResponse(

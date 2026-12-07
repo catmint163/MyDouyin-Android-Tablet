@@ -388,7 +388,7 @@ internal fun FeedActionsRail(
             }
             if (onShare != null) {
                 if (video.isLive) FeedAction(Icons.Default.Share, "分享直播间", "分享", onShare)
-                else FeedAction(Icons.Default.Share, "分享抖音链接", formatCount(video.shares.toLong()), onShare)
+                else FeedAction(Icons.Default.Share, "分享作品", formatCount(video.shares.toLong()), onShare)
             }
             if (onListen != null) {
                 FeedAction(Icons.Default.Headphones, "听抖音", if (listening) "收听中" else "听抖音", onListen, listening)
@@ -398,7 +398,7 @@ internal fun FeedActionsRail(
                     Modifier.size(44.dp, 36.dp).clip(CircleShape).clickable(role = Role.Button, onClick = onMore),
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(Icons.Default.MoreHoriz, "更多播放选项", Modifier.size(19.dp), tint = Color.White)
+                    Icon(Icons.Default.MoreHoriz, "更多操作", Modifier.size(19.dp), tint = Color.White)
                 }
             }
         }

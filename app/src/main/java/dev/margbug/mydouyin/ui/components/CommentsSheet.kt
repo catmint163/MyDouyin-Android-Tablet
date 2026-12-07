@@ -10,10 +10,13 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material3.*
@@ -25,11 +28,14 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import coil3.compose.AsyncImage
 import dev.margbug.mydouyin.core.CoreManager
 import dev.margbug.mydouyin.data.model.CommentsResponse
@@ -100,7 +106,8 @@ internal fun CommentsSheet(
     interactions: CommentInteractions? = null,
     navigation: (@Composable RowScope.() -> Unit)? = null,
     commentBanner: (@Composable () -> Unit)? = null,
-    alternateContent: (@Composable () -> Unit)? = null
+    alternateContent: (@Composable () -> Unit)? = null,
+    emojis: Map<String, String> = emptyMap()
 ) {
     val overlayColors = LocalCupertinoColors.current.forPlaybackOverlay()
     val scope = rememberCoroutineScope()
@@ -404,6 +411,7 @@ internal fun CommentsSheet(
                                 CommentRow(
                                     comment = rendered(item),
                                     imageSrc = imageSrc,
+                                    emojis = emojis,
                                     replyState = replyStates[key]?.let { thread -> thread.copy(items = thread.items.map(::rendered)) },
                                     canExpandReplies = loadReplies != null && item.replies > 0,
                                     onToggleExpand = {
@@ -494,6 +502,7 @@ internal fun CommentsSheet(
 private fun CommentRow(
     comment: UnifiedComment,
     imageSrc: String,
+    emojis: Map<String, String>,
     replyState: ReplyState?,
     canExpandReplies: Boolean,
     onToggleExpand: () -> Unit,
@@ -543,7 +552,7 @@ private fun CommentRow(
                 comment.text
             }
             if (body.isNotBlank()) {
-                Text(text = body, style = MaterialTheme.typography.bodyMedium, color = c.label)
+                DouyinEmojiText(body, emojis, MaterialTheme.typography.bodyMedium.copy(color = c.label))
             }
             if (comment.pics.isNotEmpty()) {
                 Spacer(Modifier.height(6.dp))
@@ -606,7 +615,9 @@ private fun CommentRow(
                                         style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Medium,
                                         color = c.secondaryLabel
                                     )
-                                    if (rep.text.isNotBlank()) Text(rep.text, style = MaterialTheme.typography.bodySmall, color = c.label)
+                                    if (rep.text.isNotBlank()) {
+                                        DouyinEmojiText(rep.text, emojis, MaterialTheme.typography.bodySmall.copy(color = c.label))
+                                    }
                                     CommentPictures(rep.pics, imageSrc)
                                     val meta = buildString {
                                         append(formatRelativeDate(rep.createdAt))
@@ -684,10 +695,36 @@ private fun CommentRow(
 @Composable
 private fun CommentPictures(pics: List<String>, imageSrc: String, size: Dp = 70.dp) {
     if (pics.isEmpty()) return
+    var previewIndex by remember(pics) { mutableStateOf<Int?>(null) }
     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        items(pics) { pic ->
-            AsyncImage(CoreManager.imageUrl(imageSrc, pic), null,
-                Modifier.size(size).clip(RoundedCornerShape(8.dp)), contentScale = ContentScale.Crop)
+        itemsIndexed(pics) { index, pic ->
+            AsyncImage(CoreManager.imageUrl(imageSrc, pic), "预览评论图片 ${index + 1}",
+                Modifier.size(size).clip(RoundedCornerShape(8.dp)).clickable { previewIndex = index },
+                contentScale = ContentScale.Crop)
+        }
+    }
+    previewIndex?.let { start ->
+        val pager = rememberPagerState(initialPage = start) { pics.size }
+        val downloads = rememberMediaDownloads()
+        Dialog(onDismissRequest = { previewIndex = null }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+            Column(Modifier.fillMaxSize().background(Color.Black).safeDrawingPadding()) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = { previewIndex = null }) {
+                        Icon(Icons.Default.Close, "关闭图片预览", tint = Color.White)
+                    }
+                    Text("${pager.currentPage + 1} / ${pics.size}", Modifier.weight(1f), color = Color.White)
+                    IconButton(onClick = {
+                        downloads(listOf(MediaDownload(pics[pager.currentPage], "评论图片", imageSrc)))
+                    }) { Icon(Icons.Default.Download, "下载原图", tint = Color.White) }
+                }
+                HorizontalPager(state = pager, modifier = Modifier.weight(1f)) { index ->
+                    AsyncImage(
+                        model = CoreManager.imageUrl(imageSrc, pics[index]),
+                        contentDescription = "评论图片 ${index + 1}", contentScale = ContentScale.Fit,
+                        modifier = Modifier.fillMaxSize().padding(10.dp)
+                    )
+                }
+            }
         }
     }
 }

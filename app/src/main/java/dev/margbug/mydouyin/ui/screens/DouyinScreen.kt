@@ -616,6 +616,10 @@ private fun DouyinVideoPage(
     val activity = LocalActivity.current
     val haptic = LocalHapticFeedback.current
     val clock = remember(video.id) { PlaybackClock() }
+    val socialScope = rememberCoroutineScope()
+    val signedIn = LocalDouyinSignedIn.current
+    val login = LocalOpenDouyinLogin.current
+    val enqueueDownloads = rememberMediaDownloads()
     var proxyUrl by remember(video.id) { mutableStateOf<String?>(null) }
     var routeId by remember(video.id) { mutableStateOf("") }
     var isPlaying by remember(video.id) { mutableStateOf(true) }
@@ -656,10 +660,13 @@ private fun DouyinVideoPage(
     var listenOnly by remember(video.id) { mutableStateOf(false) }
     var zoom by remember { mutableStateOf(false) }
     var muted by remember { mutableStateOf(false) }
-    var showMore by remember { mutableStateOf(false) }
+    var showMore by remember(video.id) { mutableStateOf(false) }
+    var showShare by remember(video.id) { mutableStateOf(false) }
+    var recommended by remember(video.id, video.recommended) { mutableStateOf(video.recommended) }
+    var writingFeedback by remember(video.id) { mutableStateOf(false) }
     var showQualities by remember { mutableStateOf(false) }
     val controls = feedControls ?: remember(video.id) { PlaybackControlsVisibility() }
-    if (isActive) PlaybackControlsTimeout(controls, showSpeedPicker || showQualities || showMore || showComments)
+    if (isActive) PlaybackControlsTimeout(controls, showSpeedPicker || showQualities || showMore || showShare || showComments)
     val openAuthor = LocalOpenDouyinAuthor.current
     val qualities = remember(video.qualities) {
         video.qualities.filter { it.name.isNotBlank() && it.playUrl.isNotBlank() }.distinctBy { it.name }
@@ -681,11 +688,47 @@ private fun DouyinVideoPage(
             .apply { if (!video.isLive) appendPath(if (video.isAlbum) "note" else "video") }
             .appendPath(id)
             .build()
-            .toString()
+    }
+    val downloadFiles = remember(video.id, video.album, requestedUrl, video.isLive) {
+        when {
+            video.isLive -> emptyList()
+            video.isAlbum -> video.album?.photos.orEmpty().mapIndexedNotNull { index, photo ->
+                photo.url.ifBlank { photo.fallbackUrl }.takeIf { it.isNotBlank() }?.let { url ->
+                    MediaDownload(url, "抖音_${video.id}_${index + 1}", "dy")
+                }
+            }
+            requestedUrl.isBlank() -> emptyList()
+            else -> listOf(MediaDownload(requestedUrl, "抖音_${video.id}", "dy", video = true))
+        }
+    }
+    val download: (() -> Unit)? = if (downloadFiles.isEmpty()) null else ({ enqueueDownloads(downloadFiles) })
+
+    fun submitFeedback(action: suspend () -> Unit) {
+        if (writingFeedback) return
+        if (!signedIn) {
+            login?.invoke()
+            return
+        }
+        writingFeedback = true
+        socialScope.launch {
+            try {
+                action()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                context.toast(failure.message ?: "暂时无法完成操作")
+            } finally {
+                writingFeedback = false
+            }
+        }
     }
 
     LaunchedEffect(isActive) {
-        if (!isActive) showComments = false
+        if (!isActive) {
+            showComments = false
+            showMore = false
+            showShare = false
+        }
     }
 
     val boostSpeed = if (speed >= 2.0f) 3.0f else 2.0f
@@ -1093,15 +1136,7 @@ private fun DouyinVideoPage(
                                 onComments = {
                                     if (video.isLive) showLiveChat = !showLiveChat else showComments = true
                                 },
-                                onShare = shareLink?.let { link ->
-                                    {
-                                        val intent = Intent(Intent.ACTION_SEND).apply {
-                                            type = "text/plain"
-                                            putExtra(Intent.EXTRA_TEXT, link)
-                                        }
-                                        context.startActivity(Intent.createChooser(intent, "分享抖音链接"))
-                                    }
-                                },
+                                onShare = if (shareLink != null) ({ showShare = true }) else null,
                                 onCollect = if (tabletPlayer && !video.isLive && video.id.isNotBlank()) {
                                     {
                                         localCollected = !localCollected
@@ -1111,7 +1146,7 @@ private fun DouyinVideoPage(
                                 collected = localCollected,
                                 onListen = if (tabletPlayer && !video.isAlbum) ({ listenOnly = !listenOnly }) else null,
                                 listening = listenOnly,
-                                onMore = if (tabletPlayer) ({ showMore = true }) else null,
+                                onMore = if (shareLink != null) ({ showMore = true }) else null,
                                 liveDanmaku = showLiveChat,
                                 modifier = actionPosition.padding(end = 14.dp)
                             )
@@ -1233,18 +1268,29 @@ private fun DouyinVideoPage(
                         onDismiss = { showQualities = false }
                     )
                 }
-                if (showMore) {
-                    val actions = mutableListOf<Pair<String, () -> Unit>>()
-                    onSkipPrevious?.let { actions.add("上一个视频" to it) }
-                    onSkipNext?.let { actions.add("下一个视频" to it) }
-                    if (durMs > 0L && !video.isAlbum && !video.isLive) {
-                        actions.add("后退 10 秒" to { seekToMs = (posMs - 10_000L).coerceAtLeast(0L) })
-                        actions.add("前进 10 秒" to { seekToMs = (posMs + 10_000L).coerceAtMost(durMs) })
+                if (showMore && shareLink != null) {
+                    val actions = buildList<Pair<String, () -> Unit>> {
+                        if (!video.isLive) {
+                            add((if (recommended) "取消推荐" else "推荐给朋友") to {
+                                submitFeedback {
+                                    val next = !recommended
+                                    DouyinWebBridge.setRecommended(context, video.id, next)
+                                    recommended = next
+                                    context.toast(if (next) "已推荐给朋友" else "已取消推荐")
+                                }
+                            })
+                            add("不感兴趣" to {
+                                submitFeedback {
+                                    DouyinWebBridge.markNotInterested(context, video.id)
+                                    context.toast("已标记不感兴趣")
+                                    onSkipNext?.invoke()
+                                }
+                            })
+                        }
+                        if (download != null) add("下载到「下载」文件夹" to download)
+                        add("复制链接" to { context.copyDouyinLink(shareLink.toString()) })
+                        add("在浏览器中打开" to { context.openDouyinLink(shareLink) })
                     }
-                    if (video.isLive && liveQualities.size > 1 || !video.isLive && qualities.isNotEmpty()) {
-                        actions.add("画质" to { showQualities = true })
-                    }
-                    if (!video.isLive) actions.add("倍速" to { showSpeedPicker = true })
                     SoftLightOptionOverlay(
                         title = "更多",
                         options = actions.map { it.first to false },
@@ -1255,6 +1301,10 @@ private fun DouyinVideoPage(
                         onDismiss = { showMore = false }
                     )
                 }
+            }
+
+            if (showShare && shareLink != null) {
+                DouyinShareDialog(repo, video, shareLink, download, onDismiss = { showShare = false })
             }
 
             if (showComments) {

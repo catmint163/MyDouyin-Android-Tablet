@@ -157,6 +157,10 @@ fn build_router(state: AppState) -> Router {
         .route("/api/dy/user", get(handle_dy_user))
         .route("/api/dy/user/posts", get(handle_dy_user_posts))
         .route("/api/dy/self", get(handle_dy_self))
+        .route("/api/dy/messages", get(handle_dy_im))
+        .route("/api/dy/share/contacts", get(handle_dy_share_contacts))
+        .route("/api/dy/notices", get(handle_dy_notices))
+        .route("/api/dy/notices/unread", get(handle_dy_unread))
         .route("/api/dy/cookies", post(handle_dy_cookies))
         // Bilibili
         .route("/api/bili/partitions", get(handle_bili_partitions))
@@ -635,6 +639,44 @@ async fn handle_dy_self(State(st): State<AppState>) -> Response {
         Ok(u) => Json(json!({ "loggedIn": true, "user": u })).into_response(),
         Err(e) => Json(json!({ "loggedIn": false, "error": e })).into_response(),
     }
+}
+
+async fn dy_account_action<T: serde::Serialize>(
+    client: &DouyinClient,
+    action: impl std::future::Future<Output = Result<T, String>>,
+) -> Response {
+    if !client.has_session() {
+        return err_json(StatusCode::UNAUTHORIZED, "请先登录抖音");
+    }
+    match action.await {
+        Ok(value) => Json(value).into_response(),
+        Err(error) => err_json(StatusCode::BAD_GATEWAY, error),
+    }
+}
+
+async fn handle_dy_im(State(st): State<AppState>) -> Response {
+    dy_account_action(&st.dy, st.dy.im_chats()).await
+}
+
+async fn handle_dy_share_contacts(State(st): State<AppState>) -> Response {
+    dy_account_action(&st.dy, st.dy.share_contacts()).await
+}
+
+#[derive(Deserialize)]
+struct DyNoticeQuery {
+    #[serde(default)]
+    before: i64,
+}
+
+async fn handle_dy_notices(State(st): State<AppState>, Query(q): Query<DyNoticeQuery>) -> Response {
+    dy_account_action(&st.dy, async {
+        let (items, cursor) = st.dy.notices(q.before.max(0)).await?;
+        Ok(json!({ "items": items, "cursor": cursor }))
+    }).await
+}
+
+async fn handle_dy_unread(State(st): State<AppState>) -> Response {
+    dy_account_action(&st.dy, st.dy.unread_notices()).await
 }
 
 #[derive(Deserialize)]

@@ -32,16 +32,15 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.Placeholder
 import androidx.compose.ui.text.PlaceholderVerticalAlign
 import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.em
 import coil3.compose.AsyncImage
 import dev.margbug.mydouyin.core.CoreManager
+import dev.margbug.mydouyin.ui.components.DouyinEmojiText
 import dev.margbug.mydouyin.core.DouyinLiveMessage
 import dev.margbug.mydouyin.core.DouyinLiveTimeline
 import dev.margbug.mydouyin.core.DouyinLiveWebSession
@@ -333,49 +332,8 @@ private fun LiveMessageLine(message: DouyinLiveMessage, emojis: Map<String, Stri
         append(message.author.ifBlank { "观众" })
         append("：")
     }
-    LiveInlineText(message.text, emojis, MaterialTheme.typography.bodySmall.copy(color = colors.label),
+    DouyinEmojiText(message.text, emojis, MaterialTheme.typography.bodySmall.copy(color = colors.label),
         prefix = line, prefixContent = inline)
-}
-
-private val liveEmojiToken = Regex("""\[([^\[\]\r\n]{1,24})]|【([^【】\r\n]{1,24})】""")
-
-@Composable
-private fun LiveInlineText(
-    text: String,
-    emojis: Map<String, String>,
-    style: TextStyle,
-    modifier: Modifier = Modifier,
-    maxLines: Int = Int.MAX_VALUE,
-    prefix: AnnotatedString = AnnotatedString(""),
-    prefixContent: Map<String, InlineTextContent> = emptyMap()
-) {
-    val inline = prefixContent.toMutableMap()
-    val annotated = buildAnnotatedString {
-        append(prefix)
-        var start = 0
-        if (emojis.isNotEmpty()) for (match in liveEmojiToken.findAll(text)) {
-            val name = match.groupValues[1].ifBlank { match.groupValues[2] }
-            val url = emojis[name] ?: continue
-            append(text.substring(start, match.range.first))
-            val key = "emoji:$name"
-            if (key !in inline) {
-                inline[key] = InlineTextContent(Placeholder(1.2.em, 1.2.em, PlaceholderVerticalAlign.TextCenter)) {
-                    var failed by remember(url) { mutableStateOf(false) }
-                    if (failed) {
-                        Text(name, maxLines = 1, overflow = TextOverflow.Clip, style = style)
-                    } else {
-                        AsyncImage(CoreManager.imageUrl("dy", url), null, modifier = Modifier.fillMaxSize(),
-                            onError = { failed = true })
-                    }
-                }
-            }
-            appendInlineContent(key, match.value)
-            start = match.range.last + 1
-        }
-        append(text.substring(start))
-    }
-    Text(annotated, modifier = modifier, style = style, inlineContent = inline,
-        maxLines = maxLines, overflow = TextOverflow.Ellipsis)
 }
 
 @Composable
@@ -407,7 +365,7 @@ internal fun LiveDanmakuOverlay(session: DouyinLiveSession, modifier: Modifier =
                 progress.animateTo(1f, tween(6500, easing = LinearEasing))
                 visible.remove(entry)
             }
-            LiveInlineText(message.text, session.emojis,
+            DouyinEmojiText(message.text, session.emojis,
                 MaterialTheme.typography.labelLarge.copy(color = Color.White, shadow = Shadow(Color.Black, blurRadius = 5f)),
                 Modifier.absoluteOffset {
                 IntOffset((laneWidth * (1f - 1.75f * progress.value)).roundToPx(), (lane * 23).dp.roundToPx())

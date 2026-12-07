@@ -135,6 +135,8 @@ pub struct DyVideo {
     pub comments: i64,
     pub collects: i64,
     pub shares: i64,
+    #[serde(default)]
+    pub recommended: bool,
     pub cover: String,
     pub poster: String,
     pub wide_cover: String,
@@ -215,6 +217,9 @@ pub struct PagerCursors {
     pub replies: HashMap<String, i32>,
     pub live_seen: HashSet<String>,
 }
+
+#[path = "social.rs"]
+mod social;
 
 pub struct DouyinClient {
     http: Client,
@@ -1163,6 +1168,7 @@ fn parse_videos(list: &[Value]) -> Vec<DyVideo> {
                         comments,
                         collects,
                         shares,
+                        recommended: aw["user_recommend_status"].as_i64() == Some(2),
                         cover: first_cover.clone(),
                         poster: first_cover,
                         wide_cover,
@@ -1205,6 +1211,7 @@ fn parse_videos(list: &[Value]) -> Vec<DyVideo> {
             comments,
             collects,
             shares,
+            recommended: aw["user_recommend_status"].as_i64() == Some(2),
             cover,
             poster,
             wide_cover,
@@ -1613,6 +1620,7 @@ fn parse_live_room(rm: &Value, on_air: bool) -> Option<DyVideo> {
         comments: 0,
         collects: 0,
         shares: 0,
+        recommended: false,
         cover: cover.clone(),
         poster: cover,
         wide_cover: String::new(),
@@ -1643,10 +1651,23 @@ fn parse_comments(list: &[Value]) -> Vec<DyComment> {
                     .get("origin_url")
                     .map(first_url)
                     .filter(|s| !s.is_empty())
-                    .unwrap_or_else(|| im.get("medium_url").map(first_url).unwrap_or_default());
+                    .or_else(|| im.get("medium_url").map(first_url).filter(|s| !s.is_empty()))
+                    .unwrap_or_else(|| im.get("thumb_url").map(first_url).unwrap_or_default());
                 if !u.is_empty() {
                     pics.push(u);
                 }
+            }
+        }
+        let sticker = ["static_url", "animate_url"].into_iter()
+            .map(|kind| first_url(&c["sticker"][kind]))
+            .find(|url| !url.is_empty());
+        let mut text = str_field(c, "text");
+        if let Some(sticker) = sticker {
+            if !pics.contains(&sticker) {
+                pics.push(sticker);
+            }
+            if text.trim() == "[表情]" {
+                text.clear();
             }
         }
         out.push(DyComment {
@@ -1654,7 +1675,7 @@ fn parse_comments(list: &[Value]) -> Vec<DyComment> {
             author: str_field(user, "nickname"),
             author_id: str_field(user, "sec_uid"),
             avatar: user.get("avatar_thumb").map(first_url).unwrap_or_default(),
-            text: str_field(c, "text"),
+            text,
             place: str_field(c, "ip_label"),
             reply_to: str_field(c, "reply_to_username"),
             likes: c.get("digg_count").and_then(|v| v.as_i64()).unwrap_or(0),
@@ -1692,6 +1713,27 @@ fn to_base36(mut n: u64) -> String {
 
 fn url_enc(s: &str) -> String {
     form_urlencoded::byte_serialize(s.as_bytes()).collect()
+}
+
+#[cfg(test)]
+mod comment_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn comment_sticker_becomes_a_picture_when_available() {
+        let comments = parse_comments(&[
+            json!({
+                "cid": "1",
+                "text": "[表情]",
+                "sticker": { "animate_url": { "url_list": ["https://example.com/sticker.gif"] } }
+            }),
+            json!({ "cid": "2", "text": "[表情]" }),
+        ]);
+        assert!(comments[0].text.is_empty());
+        assert_eq!(comments[0].pics, ["https://example.com/sticker.gif"]);
+        assert_eq!(comments[1].text, "[表情]");
+    }
 }
 
 #[cfg(test)]

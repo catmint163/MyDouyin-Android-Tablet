@@ -69,6 +69,7 @@ import dev.margbug.mydouyin.ui.theme.AppMode
 import dev.margbug.mydouyin.ui.theme.LocalCupertinoColors
 import dev.margbug.mydouyin.ui.theme.MyDouyinTheme
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 private enum class RootTab { HOME, SEARCH, HISTORY, MINE }
@@ -103,6 +104,8 @@ fun MainShell(
     val uriHandler = LocalUriHandler.current
     var account by remember(activeMode) { mutableStateOf<SourceAccount?>(null) }
     var accountRevision by remember { mutableIntStateOf(0) }
+    var douyinInbox by remember(activeMode) { mutableStateOf<DouyinInbox?>(null) }
+    var unreadNotices by remember(activeMode) { mutableIntStateOf(0) }
     var loginMode by remember { mutableStateOf<AppMode?>(null) }
     var managingSubscriptions by remember { mutableStateOf(false) }
     var subscriptionsRevision by remember { mutableIntStateOf(0) }
@@ -122,6 +125,21 @@ fun MainShell(
             throw cancelled
         } catch (_: Exception) {
             null
+        }
+    }
+    val douyinSignedIn = activeMode == AppMode.DOUYIN && account != null
+    LaunchedEffect(douyinSignedIn, coreState, douyinInbox) {
+        if (!douyinSignedIn) unreadNotices = 0
+        if (!douyinSignedIn || coreState !is CoreState.Ready) return@LaunchedEffect
+        while (true) {
+            try {
+                unreadNotices = repo.dyUnreadNotices()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // Keep the last known count while the service is unavailable.
+            }
+            delay(60_000)
         }
     }
     var feedControls by remember { mutableStateOf<PlaybackControlsVisibility?>(null) }
@@ -278,6 +296,11 @@ fun MainShell(
         }
 
         CompositionLocalProvider(
+            LocalDouyinSignedIn provides douyinSignedIn,
+            LocalOpenDouyinLogin provides {
+                douyinInbox = null
+                overlay = OverlayRoute.DouyinLogin
+            },
             LocalHazeState provides hazeState,
             LocalLiquidGlassEnabled provides settings.liquidGlassEnabled,
             LocalOnDarkMedia provides isDarkMediaBackdrop,
@@ -562,6 +585,9 @@ fun MainShell(
                                                     rootTab = RootTab.SEARCH
                                                 },
                                                 account = account,
+                                                onMessages = if (activeMode == AppMode.DOUYIN) ({ douyinInbox = DouyinInbox.MESSAGES }) else null,
+                                                onNotices = if (activeMode == AppMode.DOUYIN) ({ douyinInbox = DouyinInbox.NOTICES }) else null,
+                                                unreadNotices = unreadNotices,
                                                 onAccount = {
                                                     val signedIn = account
                                                     when {
@@ -590,16 +616,20 @@ fun MainShell(
                                             }
                                         }
                                     }
-                                    if (showTabletChrome && showNavigation) {
-                                        TabletNavigation(
-                                            tabs = desktopTabs.map { it.first },
-                                            selectedIndex = desktopTabs.indexOfFirst { it.second },
-                                            onSelect = { desktopTabs[it].third() },
-                                            dividerAfter = if (activeMode == AppMode.DOUYIN) setOf(0, 3, 5) else setOf(1),
-                                            modifier = Modifier.align(Alignment.CenterStart)
-                                                .statusBarsPadding().navigationBarsPadding().padding(start = 10.dp)
-                                                .then(navigationInput)
-                                        )
+                                    if (showTabletChrome) {
+                                        key(activeMode) {
+                                            TabletNavigation(
+                                                tabs = desktopTabs.map { it.first },
+                                                selectedIndex = desktopTabs.indexOfFirst { it.second },
+                                                onSelect = { desktopTabs[it].third() },
+                                                dividerAfter = if (activeMode == AppMode.DOUYIN) setOf(0, 3, 5) else setOf(1),
+                                                modifier = Modifier.align(Alignment.CenterStart)
+                                                    .statusBarsPadding().navigationBarsPadding().padding(start = 10.dp)
+                                                    .then(navigationInput),
+                                                visible = showNavigation,
+                                                playbackControls = activeControls
+                                            )
+                                        }
                                     }
                                     if (switcherOpen) {
                                         SourceSwitcher(
@@ -623,6 +653,22 @@ fun MainShell(
                 }
             }
             val requestedLogin = loginMode
+            douyinInbox?.let { kind ->
+                DouyinInboxDialog(
+                    kind = kind,
+                    repo = repo,
+                    onLogin = {
+                        douyinInbox = null
+                        overlay = OverlayRoute.DouyinLogin
+                    },
+                    onOpenVideo = { id ->
+                        val video = repo.dyVideo(id)
+                        douyinInbox = null
+                        overlay = OverlayRoute.DouyinSearchPlayer(video)
+                    },
+                    onDismiss = { douyinInbox = null }
+                )
+            }
             if (requestedLogin != null) {
                 val onDismiss = { loginMode = null }
                 val onSuccess = {
@@ -643,7 +689,7 @@ fun MainShell(
             }
             val release = updateNotice
             if (release != null && overlay == OverlayRoute.None && !hasInnerFullScreenOverlay &&
-                loginMode == null && !managingSubscriptions
+                loginMode == null && !managingSubscriptions && douyinInbox == null
             ) {
                 AlertDialog(
                     onDismissRequest = { updateNotice = null },

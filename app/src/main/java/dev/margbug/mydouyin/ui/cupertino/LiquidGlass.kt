@@ -112,6 +112,7 @@ fun LiquidGlassSurface(
     tintOverride: Color? = null,
     blurRadius: Dp = 32.dp,
     elevation: Dp = 12.dp,
+    fallbackTintOverride: Color? = null,
     content: @Composable BoxScope.() -> Unit
 ) {
     val c = LocalCupertinoColors.current
@@ -125,7 +126,7 @@ fun LiquidGlassSurface(
         Color(0xB8F8F9FC)
     }
 
-    val fallbackBg = tintOverride?.copy(alpha = 0.90f) ?: if (darkSurface) {
+    val fallbackBg = fallbackTintOverride ?: tintOverride?.copy(alpha = 0.90f) ?: if (darkSurface) {
         Color(0xD81B1C22)
     } else {
         Color(0xF0F7F8FB)

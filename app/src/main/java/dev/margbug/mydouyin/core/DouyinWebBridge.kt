@@ -3,11 +3,13 @@ package dev.margbug.mydouyin.core
 import android.annotation.SuppressLint
 import android.content.Context
 import android.net.Uri
+import android.view.View
 import android.webkit.CookieManager
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import dev.margbug.mydouyin.data.model.CommentsResponse
+import dev.margbug.mydouyin.data.model.DyContact
 import dev.margbug.mydouyin.data.model.UnifiedComment
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -40,20 +42,9 @@ internal object DouyinWebBridge {
     suspend fun fetchRepliesInBackground(context: Context, videoId: String, commentId: String, cursor: Int): CommentsResponse =
         withOfficialPage(context) { fetchRepliesOnPage(it, videoId, commentId, cursor) }
 
-    @SuppressLint("SetJavaScriptEnabled")
     private suspend fun <T> withOfficialPage(context: Context, action: suspend (WebView) -> T): T =
         withContext(Dispatchers.Main) {
-            val view = WebView(context).apply {
-                settings.javaScriptEnabled = true
-                settings.domStorageEnabled = true
-                settings.userAgentString = desktopUserAgent
-                settings.mediaPlaybackRequiresUserGesture = true
-                settings.allowFileAccess = false
-                settings.allowContentAccess = false
-                webViewClient = object : WebViewClient() {
-                    override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
-                        request.isForMainFrame && (request.url.scheme != "https" || request.url.host != "www.douyin.com")
-                }
+            val view = officialWebView(context).apply {
                 layout(0, 0, 1280, 720)
                 loadUrl(accountPage)
             }
@@ -65,10 +56,80 @@ internal object DouyinWebBridge {
             }
         }
 
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun officialWebView(context: Context) = WebView(context).apply {
+        settings.javaScriptEnabled = true
+        settings.domStorageEnabled = true
+        settings.userAgentString = desktopUserAgent
+        settings.mediaPlaybackRequiresUserGesture = true
+        settings.allowFileAccess = false
+        settings.allowContentAccess = false
+        webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
+                request.isForMainFrame && (request.url.scheme != "https" || request.url.host != "www.douyin.com")
+        }
+    }
+
+    fun prepareSharePage(context: Context, link: Uri): WebView = officialWebView(context).apply {
+        settings.useWideViewPort = true
+        settings.loadWithOverviewMode = true
+        CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        isFocusable = false
+        isClickable = false
+        isLongClickable = false
+        loadUrl(link.toString())
+    }
+
     suspend fun setCommentLiked(context: Context, video: String, comment: String, reply: Boolean, liked: Boolean, browser: WebView? = null) {
         val query = mapOf("cid" to comment, "aweme_id" to video, "digg_type" to (if (liked) "1" else "2"),
             "channel_id" to "0", "item_type" to "0", "level" to (if (reply) "3" else "1"))
         postCommentAction(context, "/aweme/v1/web/comment/digg", query, emptyMap(), browser)
+    }
+
+    suspend fun setRecommended(context: Context, id: String, recommended: Boolean) {
+        val action = if (recommended) "submit" else "cancel"
+        val body = buildMap {
+            put("item_id", id)
+            put("type", "2")
+            put("source", "0")
+            if (recommended) put("is_friend_recommend", "0")
+        }
+        postCommentAction(context, "/aweme/v1/web/familiar/recommend/$action",
+            mapOf("app_name" to "douyin_web", "device_platform" to ""), body, null)
+    }
+
+    suspend fun markNotInterested(context: Context, id: String) {
+        val item = mapOf("aweme_id" to id)
+        postCommentAction(context, "/aweme/v1/web/commit/dislike/item/", item, item, null)
+    }
+
+    suspend fun shareTo(view: WebView, link: Uri, contact: DyContact, contacts: List<DyContact>) = writes.withLock {
+        if (!hasOfficialSession()) throw DouyinCommentLoginRequired()
+        val script = view.context.assets.open("douyin-share.js").bufferedReader().use { it.readText() }
+        val args = JSONObject().put("name", contact.name).put("avatar", contact.avatar)
+            .put("group", contact.group).put("path", link.encodedPath)
+            .put("otherNames", JSONArray(contacts.filter { it.id != contact.id && it.group == contact.group }.map { it.name }))
+        withContext(Dispatchers.Main) {
+            if (view.url != link.toString()) view.loadUrl(link.toString())
+            val result = withTimeoutOrNull(60_000) {
+                val ready = "location.origin === 'https://www.douyin.com' && location.pathname === ${JSONObject.quote(link.encodedPath)} && document.readyState !== 'loading'"
+                while (evaluate(view, ready) != "true") {
+                    delay(150)
+                }
+                val key = JSONObject.quote(UUID.randomUUID().toString())
+                evaluate(view, "void ($script)($args, $key)")
+                val resultQuery = "window.androidShareResults?.[$key] ?? null"
+                var raw = evaluate(view, resultQuery)
+                while (raw == "null" || raw.isBlank()) {
+                    if (evaluate(view, challengePresent) == "true") throw DouyinReplyVerification()
+                    delay(200)
+                    raw = evaluate(view, resultQuery)
+                }
+                JSONObject(raw)
+            } ?: error("抖音未确认发送，请在会话里查看结果")
+            check(result.optBoolean("ok")) { result.optString("message", "分享失败") }
+        }
     }
 
     suspend fun publishComment(context: Context, video: String, text: String, root: String?, reply: String?, browser: WebView? = null,
@@ -159,7 +220,7 @@ internal object DouyinWebBridge {
             check(status == 0) { message.ifBlank { "抖音未接受操作（$status）" } }
             parsed
         }
-        if (browser == null) withOfficialPage(context, perform) else withContext(Dispatchers.Main) { perform(browser) }
+        if (browser == null) withOfficialPage(context, action = perform) else withContext(Dispatchers.Main) { perform(browser) }
     }
 
     private fun hasOfficialSession(): Boolean =
@@ -290,6 +351,12 @@ internal object DouyinWebBridge {
     private fun JSONObject.optCleanString(key: String): String =
         if (isNull(key)) "" else optString(key, "").takeUnless { it == "null" }.orEmpty()
 
+    private fun JSONObject.firstMediaUrl(vararg fields: String): String? =
+        fields.firstNotNullOfOrNull { key ->
+            optJSONObject(key)?.optJSONArray("url_list")?.optString(0)
+                ?.takeUnless { it.isBlank() || it == "null" }
+        }
+
     private fun parseRepliesJson(raw: String, prevCursor: Int): CommentsResponse {
         val root = JSONObject(raw)
         val statusCode = root.optInt("status_code", 0)
@@ -308,13 +375,12 @@ internal object DouyinWebBridge {
                 if (imgArr != null) {
                     for (k in 0 until imgArr.length()) {
                         val im = imgArr.optJSONObject(k) ?: continue
-                        val u = im.optJSONObject("origin_url")?.optJSONArray("url_list")?.optString(0)
-                            ?.takeIf { it.isNotBlank() && it != "null" }
-                            ?: im.optJSONObject("medium_url")?.optJSONArray("url_list")?.optString(0)
-                                ?.takeIf { it != "null" }.orEmpty()
-                        if (u.isNotBlank()) pics.add(u)
+                        im.firstMediaUrl("origin_url", "medium_url", "thumb_url")?.let(pics::add)
                     }
                 }
+                val sticker = c.optJSONObject("sticker")?.firstMediaUrl("static_url", "animate_url")
+                if (sticker != null && sticker !in pics) pics.add(sticker)
+                val text = c.optCleanString("text")
                 val cid = c.optCleanString("cid")
                 items.add(
                     UnifiedComment(
@@ -322,7 +388,7 @@ internal object DouyinWebBridge {
                         author = user?.optCleanString("nickname").orEmpty(),
                         authorId = user?.optCleanString("sec_uid").orEmpty(),
                         avatar = if (avatar == "null") "" else avatar,
-                        text = c.optCleanString("text"),
+                        text = if (sticker != null && text.trim() == "[表情]") "" else text,
                         place = c.optCleanString("ip_label"),
                         replyTo = c.optCleanString("reply_to_username"),
                         likes = c.optLong("digg_count", 0L),

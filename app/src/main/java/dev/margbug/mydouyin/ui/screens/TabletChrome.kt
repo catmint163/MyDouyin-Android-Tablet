@@ -5,9 +5,6 @@ import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsHoveredAsState
-import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -21,12 +18,14 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MenuOpen
+import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
-import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.NotificationsNone
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.Icon
+import androidx.compose.material3.Badge
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -53,6 +52,7 @@ import dev.margbug.mydouyin.ui.components.PlaybackControlsVisibility
 import dev.margbug.mydouyin.ui.components.observePlaybackControls
 import dev.margbug.mydouyin.ui.theme.AppMode
 import dev.margbug.mydouyin.ui.theme.LocalCupertinoColors
+import kotlinx.coroutines.delay
 
 internal val LocalTabletLayout = compositionLocalOf { false }
 internal val TabletRailGutter = 88.dp
@@ -83,6 +83,9 @@ internal fun DesktopHeader(
     playbackControls: PlaybackControlsVisibility?,
     account: SourceAccount?,
     onAccount: () -> Unit,
+    onMessages: (() -> Unit)? = null,
+    onNotices: (() -> Unit)? = null,
+    unreadNotices: Int = 0,
     modifier: Modifier = Modifier,
     compact: Boolean = false
 ) {
@@ -164,7 +167,25 @@ internal fun DesktopHeader(
                     Icon(Icons.Default.Search, "搜索${mode.label}", Modifier.size(17.dp), tint = foreground)
                 }
             }
+            if (onMessages != null) HeaderInboxButton(Icons.AutoMirrored.Filled.Send, "消息", foreground, onClick = onMessages)
+            if (onNotices != null) HeaderInboxButton(Icons.Default.NotificationsNone, "通知", foreground, unreadNotices, onNotices)
             SourceAccountButton(mode, account, foreground, onAccount)
+        }
+    }
+}
+
+@Composable
+private fun HeaderInboxButton(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    foreground: Color,
+    unread: Int = 0,
+    onClick: () -> Unit
+) {
+    FloatingGlass(Modifier.size(34.dp), clear = true) {
+        Box(Modifier.matchParentSize().clickable(role = Role.Button, onClick = onClick), contentAlignment = Alignment.Center) {
+            Icon(icon, if (unread > 0) "$label，有 $unread 条未读" else label, Modifier.size(17.dp), tint = foreground)
+            if (unread > 0) Badge(Modifier.align(Alignment.TopEnd).padding(3.dp))
         }
     }
 }
@@ -284,80 +305,66 @@ internal fun TabletNavigation(
     selectedIndex: Int,
     onSelect: (Int) -> Unit,
     dividerAfter: Set<Int> = setOf(0),
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    visible: Boolean = true,
+    playbackControls: PlaybackControlsVisibility? = null
 ) {
     val colors = LocalCupertinoColors.current
     val foreground = if (LocalOnDarkMedia.current) Color.White else colors.label
-    val hover = remember { MutableInteractionSource() }
-    val hovered by hover.collectIsHoveredAsState()
-    var pinnedOpen by remember { mutableStateOf(false) }
-    var dismissedWhileHovered by remember { mutableStateOf(false) }
-    val expanded = pinnedOpen || hovered && !dismissedWhileHovered
-
-    LaunchedEffect(hovered) {
-        if (!hovered) dismissedWhileHovered = false
+    val current = tabs.getOrNull(selectedIndex) ?: return
+    var expanded by remember(current.title) { mutableStateOf(false) }
+    DisposableEffect(playbackControls, expanded) {
+        playbackControls?.tabletNavigationExpanded = expanded
+        onDispose { playbackControls?.tabletNavigationExpanded = false }
     }
-
-    fun close() {
-        pinnedOpen = false
-        dismissedWhileHovered = hovered
-    }
-
-    BackHandler(enabled = expanded, onBack = ::close)
-    FloatingGlass(
-        modifier.animateContentSize().hoverable(hover),
-        shape = RoundedCornerShape(22.dp)
-    ) {
-    Column(
-        Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 7.dp, vertical = 8.dp).selectableGroup(),
-        verticalArrangement = Arrangement.spacedBy(5.dp)
-    ) {
-        Box(
-            Modifier.size(44.dp).clip(CircleShape).background(foreground.copy(alpha = 0.12f))
-                .clickable(role = Role.Button) { if (expanded) close() else pinnedOpen = true },
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                if (expanded) Icons.AutoMirrored.Filled.MenuOpen else Icons.Default.Menu,
-                if (expanded) "收起导航" else "展开导航",
-                Modifier.size(20.dp),
-                tint = foreground
-            )
+    LaunchedEffect(expanded) {
+        if (expanded) {
+            delay(5_000)
+            expanded = false
         }
-        tabs.forEachIndexed { index, tab ->
-            val selected = selectedIndex == index
-            val tint = if (selected) colors.accent else foreground.copy(alpha = 0.88f)
-            val item = Modifier.width(if (expanded) 110.dp else 44.dp).height(42.dp)
-                .clip(CircleShape)
-                .selectable(
-                    selected = selected,
-                    role = Role.Tab,
-                    onClick = {
-                        close()
-                        onSelect(index)
-                    }
+    }
+
+    BackHandler(enabled = expanded) { expanded = false }
+    if (!visible && !expanded) return
+    FloatingGlass(modifier.animateContentSize(), shape = RoundedCornerShape(22.dp)) {
+        Column(
+            Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 7.dp, vertical = 7.dp).selectableGroup(),
+            verticalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Box(
+                Modifier.size(44.dp).clip(CircleShape).background(foreground.copy(alpha = 0.12f))
+                    .clickable(role = Role.Button) { expanded = !expanded },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    if (expanded) Icons.AutoMirrored.Filled.MenuOpen else current.icon,
+                    if (expanded) "收起导航" else "${current.title}，展开导航",
+                    Modifier.size(20.dp),
+                    tint = if (expanded) foreground else colors.accent
                 )
-            val content: @Composable () -> Unit = {
+            }
+            if (expanded) tabs.forEachIndexed { index, tab ->
+                val selected = selectedIndex == index
                 Row(
-                    Modifier.fillMaxSize(),
+                    Modifier.width(110.dp).height(42.dp).clip(CircleShape)
+                        .background(if (selected) foreground.copy(alpha = 0.12f) else Color.Transparent)
+                        .selectable(selected, role = Role.Tab) {
+                            expanded = false
+                            onSelect(index)
+                        },
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Box(Modifier.width(44.dp).fillMaxHeight(), contentAlignment = Alignment.Center) {
-                        Icon(tab.icon, if (expanded) null else tab.title, Modifier.size(20.dp), tint = tint)
+                        Icon(tab.icon, null, Modifier.size(20.dp),
+                            tint = if (selected) colors.accent else foreground.copy(alpha = 0.88f))
                     }
-                    if (expanded) {
-                        Text(tab.title, color = foreground, style = MaterialTheme.typography.labelLarge, maxLines = 1)
-                    }
+                    Text(tab.title, color = foreground, style = MaterialTheme.typography.labelLarge, maxLines = 1)
+                }
+                if (index in dividerAfter) {
+                    Box(Modifier.padding(horizontal = 10.dp, vertical = 1.dp)
+                        .width(90.dp).height(1.dp).background(colors.separator))
                 }
             }
-            Box(item.background(if (selected) foreground.copy(alpha = 0.12f) else Color.Transparent)) {
-                content()
-            }
-            if (index in dividerAfter) {
-                Box(Modifier.padding(horizontal = 10.dp, vertical = 1.dp)
-                    .width(if (expanded) 90.dp else 24.dp).height(1.dp).background(colors.separator))
-            }
         }
-    }
     }
 }

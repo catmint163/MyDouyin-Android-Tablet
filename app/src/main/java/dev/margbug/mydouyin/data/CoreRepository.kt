@@ -176,6 +176,14 @@ class CoreRepository {
 
     suspend fun dySelf(): DySelfResponse = get("/api/dy/self")
 
+    internal suspend fun dyShareContacts(): List<DyContact> = get("/api/dy/share/contacts")
+
+    internal suspend fun dyMessages(): List<DyChat> = get("/api/dy/messages")
+
+    internal suspend fun dyNotices(before: Long = 0L): DyNoticePage = get("/api/dy/notices?before=$before")
+
+    internal suspend fun dyUnreadNotices(): Int = get("/api/dy/notices/unread")
+
     suspend fun dyAuthor(authorId: String): DyUser? =
         get<DySelfResponse>("/api/dy/user?secUid=${enc(authorId)}").user
 

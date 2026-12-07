@@ -68,6 +68,16 @@ internal fun DouyinCommentPanel(
     var mixId by remember(video.id) { mutableStateOf(video.mixId) }
     var mixName by remember(video.id) { mutableStateOf(video.mixName) }
     var word by remember(video.id) { mutableStateOf(video.commentPrompt) }
+    var emojis by remember(repo) { mutableStateOf<Map<String, String>>(emptyMap()) }
+    LaunchedEffect(repo) {
+        try {
+            emojis = repo.dyEmojiCatalog()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // Keep the original text if the emoji catalog is temporarily unavailable.
+        }
+    }
     LaunchedEffect(video.id) {
         if (word.isBlank()) {
             word = try {
@@ -106,6 +116,7 @@ internal fun DouyinCommentPanel(
     }
     CommentsSheet(
         title = "评论", imageSrc = "dy",
+        emojis = emojis,
         loadInitial = { repo.dyComments(video.id, reset = true) },
         loadMore = { repo.dyComments(video.id, reset = false) },
         loadReplies = { comment, reset, _, cursor -> loadReplies(comment.id, reset, cursor) },

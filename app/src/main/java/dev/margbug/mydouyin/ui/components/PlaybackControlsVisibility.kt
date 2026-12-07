@@ -20,6 +20,7 @@ internal val LocalFeedPlaybackControls =
 internal class PlaybackControlsVisibility {
     var autoHide by mutableStateOf(true)
     var headerSearchFocused by mutableStateOf(false)
+    var tabletNavigationExpanded by mutableStateOf(false)
     var visible by mutableStateOf(true)
         private set
     var activity by mutableIntStateOf(0)
@@ -48,7 +49,7 @@ internal fun rememberPlaybackControls(
 @Composable
 internal fun PlaybackControlsTimeout(controls: PlaybackControlsVisibility, keepVisible: Boolean = false) {
     val autoHide = LocalAutoHidePlaybackControls.current
-    val held = keepVisible || controls.headerSearchFocused
+    val held = keepVisible || controls.headerSearchFocused || controls.tabletNavigationExpanded
     SideEffect { controls.autoHide = autoHide }
     LaunchedEffect(controls, controls.activity, held, autoHide) {
         if (!autoHide || held) {
