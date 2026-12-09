@@ -46,6 +46,8 @@ import dev.margbug.mydouyin.ui.theme.AppMode
 import dev.margbug.mydouyin.ui.theme.LocalCupertinoColors
 import java.util.Locale
 
+internal const val DEVELOPER_COOLAPK_URL = "https://www.coolapk.com/u/19926680?from=qr"
+
 @Composable
 internal fun SettingsScreen(
     settingsStore: SettingsStore,
@@ -64,6 +66,8 @@ internal fun SettingsScreen(
                 ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
         )
     }
+    var verifyTikTok by remember { mutableStateOf(false) }
+    var configuringProxy by remember { mutableStateOf(false) }
     val notifLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
@@ -83,6 +87,21 @@ internal fun SettingsScreen(
             .fillMaxWidth()
     ) {
         Text("设置", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, color = c.label)
+
+        CupertinoGroupedSection(header = "频道与账号", glass = true) {
+            TikTokRegionSetting(Modifier.padding(horizontal = 14.dp, vertical = 6.dp))
+            TextButton(onClick = { verifyTikTok = true }, modifier = Modifier.padding(horizontal = 6.dp)) {
+                Text("TikTok 网页验证")
+            }
+        }
+        CupertinoGroupedSection(header = "网络", glass = true) {
+            CupertinoListRow(
+                title = "海外网络代理",
+                subtitle = "YouTube、TikTok 共用",
+                showDivider = false,
+                trailing = { TextButton(onClick = { configuringProxy = true }) { Text("配置") } }
+            )
+        }
 
         CupertinoGroupedSection(header = "外观", glass = true) {
             Row(
@@ -157,8 +176,8 @@ internal fun SettingsScreen(
                 }
             )
             CupertinoListRow(
-                title = "拉伸视频填满屏幕",
-                subtitle = "开启后铺满播放区域，画面可能变形。关闭后按原比例播放。",
+                title = "等比例铺满播放区域",
+                subtitle = "适用于所有片源的原生播放器。保持比例，居中裁切超出播放区域的画面。",
                 showDivider = false,
                 trailing = {
                     CupertinoSwitch(
@@ -258,9 +277,13 @@ internal fun SettingsScreen(
             )
         }
 
-        CupertinoGroupedSection(header = "弹幕", glass = true) {
+        CupertinoGroupedSection(
+            header = "弹幕", glass = true,
+            footer = "透明度、字号、速度和显示区域适用于抖音、红果短剧、哔哩哔哩的点播弹幕。抖音推荐流的直播使用独立样式。TikTok、YouTube、人人视频和 TVBox 暂无画面弹幕。"
+        ) {
             CupertinoListRow(
                 title = "默认开启弹幕",
+                subtitle = "抖音、红果短剧、哔哩哔哩点播，以及抖音推荐流直播",
                 icon = Icons.Default.Subtitles,
                 iconBgColor = c.systemIndigo,
                 trailing = {
@@ -386,13 +409,17 @@ internal fun SettingsScreen(
             SettingsLinkRow(
                 title = "开发者酷安主页",
                 icon = Icons.Default.PersonOutline,
-                url = "https://www.coolapk.com/u/19926680?from=qr",
+                url = DEVELOPER_COOLAPK_URL,
                 showDivider = false
             )
         }
 
         Spacer(Modifier.navigationBarsPadding().height(if (tabletLayout) 20.dp else 104.dp))
     }
+    if (verifyTikTok) TikTokVerificationDialog(onDismiss = { verifyTikTok = false },
+        onRetry = { verifyTikTok = false })
+    if (configuringProxy) PlatformConfiguration(AppMode.YOUTUBE,
+        onDismiss = { configuringProxy = false }, onSaved = {})
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

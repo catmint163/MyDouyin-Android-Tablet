@@ -40,6 +40,21 @@ class SettingsStore(context: Context) {
     private val _settings = MutableStateFlow(load())
     val settings: StateFlow<AppSettings> = _settings.asStateFlow()
 
+    @Suppress("DEPRECATION")
+    internal fun shouldShowFirstLaunchNotice(context: Context): Boolean {
+        if (prefs.getBoolean("first_launch_notice_handled", false)) return false
+        val install = context.packageManager.getPackageInfo(context.packageName, 0)
+        if (install.lastUpdateTime != install.firstInstallTime) {
+            markFirstLaunchNoticeHandled()
+            return false
+        }
+        return true
+    }
+
+    internal fun markFirstLaunchNoticeHandled() {
+        prefs.edit().putBoolean("first_launch_notice_handled", true).apply()
+    }
+
     private fun load(): AppSettings {
         val themeOrd = prefs.getInt("theme_mode", ThemeMode.DARK.ordinal)
         val theme = ThemeMode.entries.getOrElse(themeOrd) { ThemeMode.DARK }

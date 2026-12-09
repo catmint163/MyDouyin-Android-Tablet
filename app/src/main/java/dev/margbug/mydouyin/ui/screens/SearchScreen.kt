@@ -28,6 +28,7 @@ import dev.margbug.mydouyin.data.CoreRepository
 import dev.margbug.mydouyin.data.DouyinSearchLoginRequired
 import dev.margbug.mydouyin.data.PlatformCard
 import dev.margbug.mydouyin.data.PlatformCore
+import dev.margbug.mydouyin.data.requiresTikTokVerification
 import dev.margbug.mydouyin.data.model.DyVideo
 import dev.margbug.mydouyin.ui.components.formatCount
 import dev.margbug.mydouyin.ui.components.formatDuration
@@ -65,6 +66,7 @@ internal class SourceSearchResults {
     var loadingMore by mutableStateOf(false)
     var error by mutableStateOf<String?>(null)
     var needsLogin by mutableStateOf(false)
+    var needsTikTokVerification by mutableStateOf(false)
     var nextDouyinPage by mutableStateOf<DouyinSearchCursor?>(null)
     var grid by mutableStateOf(LazyGridState())
         private set
@@ -76,6 +78,7 @@ internal class SourceSearchResults {
         nextDouyinPage = null
         error = null
         needsLogin = false
+        needsTikTokVerification = false
         loading = true
         loadingMore = false
         request++
@@ -137,7 +140,8 @@ internal fun rememberSourceSearchResults(mode: AppMode, repo: CoreRepository): S
         } catch (failure: Exception) {
             if (request == state.request) {
                 state.needsLogin = failure is DouyinSearchLoginRequired
-                state.error = failure.message ?: "搜索失败"
+                state.needsTikTokVerification = mode == AppMode.TIKTOK && failure.requiresTikTokVerification()
+                state.error = if (state.needsTikTokVerification) "TikTok 要求完成网页验证" else failure.message ?: "搜索失败"
             }
         } finally {
             if (request == state.request) {
@@ -173,6 +177,7 @@ internal fun SearchScreen(
     val loading = searchResults.loading
     val error = searchResults.error
     val grid = searchResults.grid
+    var verifying by remember(mode) { mutableStateOf(false) }
 
     fun search() {
         val query = state.query.trim()
@@ -249,6 +254,9 @@ internal fun SearchScreen(
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Text(error, color = colors.secondaryLabel)
                         if (searchResults.needsLogin) TextButton(onClick = onDouyinLogin) { Text("登录抖音") }
+                        else if (searchResults.needsTikTokVerification) {
+                            TextButton(onClick = { verifying = true }) { Text("前往网页验证") }
+                        }
                         else TextButton(onClick = ::search) { Text("重试") }
                     }
                 } else {
@@ -266,9 +274,10 @@ internal fun SearchScreen(
             ) {
                 items(results) { hit ->
                     val video = (hit.destination as? SearchDestination.Douyin)?.video
+                    val youtube = (hit.destination as? SearchDestination.Platform)?.card?.takeIf { it.source == "youtube" }
                     DesktopMediaCard(
                         source = "", cover = hit.imageUrl.orEmpty(), title = hit.title,
-                        metadata = hit.subtitle,
+                        metadata = youtube?.author ?: hit.subtitle,
                         onClick = {
                             when (val destination = hit.destination) {
                                 is SearchDestination.Douyin -> onOpenDouyinVideo(destination.video)
@@ -280,8 +289,9 @@ internal fun SearchScreen(
                         ratio = hit.ratio,
                         likes = video?.takeUnless { it.isLive }?.let { formatCount(it.likes.toLong()) },
                         duration = video?.takeIf { !it.isAlbum && !it.isLive && it.durationMs > 0 }
-                            ?.let { formatDuration(it.durationMs) },
-                        publishedDate = video?.createdAt?.takeIf { it > 0 }?.let(::formatPublishDate)
+                            ?.let { formatDuration(it.durationMs) } ?: youtube?.youtubeDuration,
+                        publishedDate = video?.createdAt?.takeIf { it > 0 }?.let(::formatPublishDate),
+                        secondaryMetadata = youtube?.subtitle
                     )
                 }
                 if (mode == AppMode.DOUYIN) {
@@ -303,6 +313,10 @@ internal fun SearchScreen(
             }
         }
     }
+    if (verifying) TikTokVerificationDialog(onDismiss = { verifying = false }, onRetry = {
+        verifying = false
+        searchResults.submit(submitted)
+    })
 }
 
 internal val PlatformCard.coverRatio: Float

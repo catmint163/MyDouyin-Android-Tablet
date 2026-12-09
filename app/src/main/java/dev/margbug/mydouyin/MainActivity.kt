@@ -2,6 +2,7 @@ package dev.margbug.mydouyin
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
@@ -10,6 +11,7 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.mutableStateOf
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import dev.margbug.mydouyin.core.CoreManager
@@ -22,6 +24,7 @@ import kotlinx.coroutines.launch
 class MainActivity : ComponentActivity() {
     private val repo by lazy { CoreRepository() }
     private val settingsStore by lazy { SettingsStore(applicationContext) }
+    private val pictureInPicture = mutableStateOf(false)
 
     private val notificationPermLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -31,15 +34,8 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge(statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT))
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            val granted = ContextCompat.checkSelfPermission(
-                this,
-                Manifest.permission.POST_NOTIFICATIONS
-            ) == PackageManager.PERMISSION_GRANTED
-            if (!granted) {
-                notificationPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-            }
-        }
+        val showFirstLaunchNotice = settingsStore.shouldShowFirstLaunchNotice(this)
+        if (!showFirstLaunchNotice) requestNotificationPermission()
 
         lifecycleScope.launch {
             CoreManager.ensureStarted(applicationContext)
@@ -54,8 +50,25 @@ class MainActivity : ComponentActivity() {
         setContent {
             MainShell(
                 repo = repo,
-                settingsStore = settingsStore
+                settingsStore = settingsStore,
+                showFirstLaunchNotice = showFirstLaunchNotice,
+                onFirstLaunchNoticeDismissed = ::requestNotificationPermission,
+                pictureInPicture = pictureInPicture.value
             )
+        }
+    }
+
+    override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        pictureInPicture.value = isInPictureInPictureMode
+    }
+
+    private fun requestNotificationPermission() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            notificationPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
     }
 

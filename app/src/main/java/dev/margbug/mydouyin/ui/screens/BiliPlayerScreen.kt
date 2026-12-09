@@ -299,7 +299,7 @@ fun BiliPlayerScreen(
             LocalOnDarkMedia provides true
         ) {
             BoxWithConstraints(outerModifier, contentAlignment = Alignment.Center) {
-                val videoSize = if (landscapeWatch) {
+                val videoSize = if (landscapeWatch && !settings.stretchVideoToFill) {
                     Modifier.width(minOf(maxWidth, maxHeight * (16f / 9f))).aspectRatio(16f / 9f)
                 } else Modifier.fillMaxSize()
                 Box(

@@ -35,7 +35,8 @@ internal fun DesktopMediaCard(
     ratio: Float = 4f / 3f,
     likes: String? = null,
     duration: String? = null,
-    publishedDate: String? = null
+    publishedDate: String? = null,
+    secondaryMetadata: String? = null
 ) {
     val colors = LocalCupertinoColors.current
     val shape = RoundedCornerShape(12.dp)
@@ -96,5 +97,8 @@ internal fun DesktopMediaCard(
                 )
             }
         }
+        if (!secondaryMetadata.isNullOrBlank()) Text(secondaryMetadata,
+            color = colors.secondaryLabel, style = MaterialTheme.typography.labelSmall,
+            maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }

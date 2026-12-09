@@ -17,7 +17,7 @@ internal sealed interface UpdateStatus {
     data object Checking : UpdateStatus
     data object Current : UpdateStatus
     data class Unavailable(val message: String) : UpdateStatus
-    data class Available(val tag: String, val releaseUrl: String) : UpdateStatus
+    data class Available(val tag: String, val releaseUrl: String, val changes: List<String>) : UpdateStatus
 }
 
 internal object GitHubUpdates {
@@ -52,17 +52,30 @@ internal object GitHubUpdates {
             .filter { !it.draft && it.assets.any { asset -> asset.name == apkName && asset.state == "uploaded" } }
             .mapNotNull { release ->
                 val version = Version.parse(release.tag) ?: return@mapNotNull null
-                version to release.tag
+                version to release
             }
             .maxByOrNull { it.first }
             ?: return UpdateStatus.Unavailable("暂无适用的 APK 发布")
 
         return if (latest.first > installed) {
-            UpdateStatus.Available(latest.second, "$PROJECT_URL/releases/tag/${latest.second}")
+            val release = latest.second
+            UpdateStatus.Available(release.tag, "$PROJECT_URL/releases/tag/${release.tag}", summarize(release.body.orEmpty()))
         } else {
             UpdateStatus.Current
         }
     }
+
+    private fun summarize(body: String): List<String> =
+        body.lineSequence().map(String::trim)
+            .filterNot { it.isBlank() || it.startsWith("#") || it.startsWith("<!--") ||
+                it.startsWith("**Full Changelog**", ignoreCase = true) || it.startsWith("![") }
+            .map { it.replace(Regex("^([-*+] |\\d+\\. )"), "")
+                .replace(Regex("\\[([^]]+)]\\([^)]+\\)"), "$1")
+                .replace("**", "").replace("`", "").trim() }
+            .filterNot { it.startsWith("https://") || it.startsWith("http://") }
+            .filter { it.any(Char::isLetterOrDigit) }
+            .distinct().take(4)
+            .map { if (it.length > 110) it.take(109).trimEnd() + "…" else it }.toList()
 
     private fun apkName(): String = when {
         BuildConfig.APPLICATION_ID.endsWith(".tabletpreview") -> "MyDouyin-Tablet-Preview.apk"
@@ -74,6 +87,7 @@ internal object GitHubUpdates {
     private data class Release(
         @SerialName("tag_name") val tag: String,
         val draft: Boolean = false,
+        val body: String? = null,
         val assets: List<Asset> = emptyList()
     )
 

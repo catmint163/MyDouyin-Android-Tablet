@@ -6,6 +6,8 @@ import android.os.SystemClock
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.TrendingUp
 import androidx.compose.material.icons.filled.History
@@ -83,13 +85,21 @@ private sealed interface OverlayRoute {
     data class DouyinSearchPlayer(val video: DyVideo) : OverlayRoute
     data class HongguoPlayer(val seriesId: String, val episodeIndex: Int) : OverlayRoute
     data class BiliPlayer(val bvid: String, val cid: Long) : OverlayRoute
-    data class PlatformPlayer(val card: PlatformCard, val returnTo: OverlayRoute = None) : OverlayRoute
+    data class PlatformPlayer(
+        val card: PlatformCard,
+        val returnTo: OverlayRoute = None,
+        val offlineUrl: String? = null,
+        val offlineMime: String? = null
+    ) : OverlayRoute
 }
 
 @Composable
 fun MainShell(
     repo: CoreRepository,
-    settingsStore: SettingsStore
+    settingsStore: SettingsStore,
+    showFirstLaunchNotice: Boolean,
+    onFirstLaunchNoticeDismissed: () -> Unit,
+    pictureInPicture: Boolean
 ) {
     val coreState by CoreManager.state.collectAsState()
     val settings by settingsStore.settings.collectAsState()
@@ -99,9 +109,12 @@ fun MainShell(
     val enabledSources = remember(settings.hiddenSourceIds) { settings.enabledSources }
     var activeMode by remember { mutableStateOf(enabledSources.first()) }
     var rootTab by remember { mutableStateOf(RootTab.HOME) }
+    var youtubeSection by remember { mutableStateOf(PlatformSection.HOME) }
+    var tiktokSection by remember { mutableStateOf(PlatformSection.FOR_YOU) }
     var overlay by remember { mutableStateOf<OverlayRoute>(OverlayRoute.None) }
     val context = LocalContext.current
     val uriHandler = LocalUriHandler.current
+    var firstLaunchNotice by remember { mutableStateOf(showFirstLaunchNotice) }
     var account by remember(activeMode) { mutableStateOf<SourceAccount?>(null) }
     var accountRevision by remember { mutableIntStateOf(0) }
     var douyinInbox by remember(activeMode) { mutableStateOf<DouyinInbox?>(null) }
@@ -206,7 +219,29 @@ fun MainShell(
         rootTab = RootTab.HOME
     }
 
+    val platformSections = when (activeMode) {
+        AppMode.YOUTUBE -> PlatformSection.youtube
+        AppMode.TIKTOK -> PlatformSection.tiktok
+        else -> emptyList()
+    }
+    val platformSection = if (activeMode == AppMode.TIKTOK) tiktokSection else youtubeSection
+    val tiktokFeed = activeMode == AppMode.TIKTOK &&
+        platformSection in setOf(PlatformSection.FOR_YOU, PlatformSection.FOLLOWING)
+    fun openPlatformSection(section: PlatformSection) {
+        if (activeMode == AppMode.TIKTOK) tiktokSection = section else youtubeSection = section
+        rootTab = RootTab.HOME
+        overlay = OverlayRoute.None
+    }
+
     val desktopTabs = buildList {
+        if (platformSections.isNotEmpty()) {
+            platformSections.forEach { section ->
+                add(Triple(section.tab, rootTab == RootTab.HOME && platformSection == section, { openPlatformSection(section) }))
+            }
+            add(Triple(CupertinoTabItem("引力场", Icons.Default.TrackChanges), rootTab == RootTab.SEARCH, { rootTab = RootTab.SEARCH }))
+            add(Triple(CupertinoTabItem("设置", Icons.Default.Settings), rootTab == RootTab.MINE, { rootTab = RootTab.MINE }))
+            return@buildList
+        }
         if (activeMode == AppMode.DOUYIN) {
             add(Triple(CupertinoTabItem("历史", Icons.Default.History), rootTab == RootTab.HISTORY, { rootTab = RootTab.HISTORY }))
         }
@@ -278,7 +313,7 @@ fun MainShell(
 
     MyDouyinTheme(themeMode = settings.themeMode, appMode = activeMode) {
         val c = LocalCupertinoColors.current
-        val fullBleedDarkFeed = (activeMode == AppMode.DOUYIN && sessionState.douyin.activeTab == DouyinSubTab.RECOMMEND) ||
+        val fullBleedDarkFeed = tiktokFeed || (activeMode == AppMode.DOUYIN && sessionState.douyin.activeTab == DouyinSubTab.RECOMMEND) ||
             (activeMode == AppMode.HONGGUO && sessionState.hongguo.activeTab == HgTab.DISCOVER)
         val isDarkMediaBackdrop = (rootTab == RootTab.HOME && fullBleedDarkFeed) ||
             overlay != OverlayRoute.None ||
@@ -329,6 +364,7 @@ fun MainShell(
             },
             LocalDouyinCommentAccountSynced provides { accountRevision++ },
             LocalTabletLayout provides tabletLayout,
+            LocalPlatformPictureInPicture provides pictureInPicture,
             LocalDensity provides interfaceDensity
         ) {
             Surface(
@@ -432,10 +468,30 @@ fun MainShell(
                                     onBack = { overlay = OverlayRoute.None }
                                 )
                             }
-                            is OverlayRoute.PlatformPlayer -> PlatformVideoPlayer(ov.card, onBack = { overlay = ov.returnTo })
+                            is OverlayRoute.PlatformPlayer -> {
+                                val videoMode = enabledSources.firstOrNull { it.sourceId == ov.card.source }
+                                if (videoMode == AppMode.YOUTUBE || videoMode == AppMode.TIKTOK) {
+                                    key(ov.card.id, ov.offlineUrl) {
+                                        PlatformWatchScreen(
+                                            card = ov.card, signedIn = account != null, onLogin = { loginMode = videoMode },
+                                            onBack = { overlay = ov.returnTo },
+                                            onOpenRelated = { overlay = OverlayRoute.PlatformPlayer(it, ov) },
+                                            historyScope = scope,
+                                            offlineUrl = ov.offlineUrl, offlineMime = ov.offlineMime,
+                                            navigation = { modifier ->
+                                                TabletNavigation(platformSections.map { it.tab },
+                                                    platformSections.indexOf(platformSection),
+                                                    onSelect = { openPlatformSection(platformSections[it]) },
+                                                    dividerAfter = setOf(1),
+                                                    modifier = modifier.statusBarsPadding().navigationBarsPadding())
+                                            }
+                                        )
+                                    }
+                                } else PlatformVideoPlayer(ov.card, onBack = { overlay = ov.returnTo })
+                            }
                             OverlayRoute.None -> {
                                 var switcherOpen by remember { mutableStateOf(false) }
-                                val showTabletChrome = tabletLayout && !hasInnerFullScreenOverlay
+                                val showTabletChrome = tabletLayout && !hasInnerFullScreenOverlay && !pictureInPicture
                                 val playingFeed = rootTab == RootTab.HOME && fullBleedDarkFeed
                                 val tabletInsets = if (showTabletChrome && !playingFeed) {
                                     Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
@@ -443,7 +499,7 @@ fun MainShell(
                                     Modifier
                                 }
                                 Box(Modifier.fillMaxSize().then(tabletInsets)) {
-                                    val activeControls = feedControls.takeIf { playingFeed }
+                                    val activeControls = feedControls.takeIf { playingFeed && !tiktokFeed }
                                     val showNavigation = !settings.autoHidePlaybackControls || activeControls?.visible != false
                                     val navigationInput = activeControls?.let { Modifier.observePlaybackControls(it) } ?: Modifier
                                     val contentInsets = when {
@@ -500,6 +556,28 @@ fun MainShell(
                                                             overlay = OverlayRoute.BiliPlayer(bvid, cid)
                                                         }
                                                     )
+                                                    AppMode.YOUTUBE, AppMode.TIKTOK -> when (platformSection) {
+                                                        PlatformSection.HISTORY -> PlatformHistoryScreen(activeMode.sourceId) {
+                                                            overlay = OverlayRoute.PlatformPlayer(it)
+                                                        }
+                                                        PlatformSection.DOWNLOADS -> PlatformDownloadsScreen(activeMode.sourceId) { card, uri, mime ->
+                                                            overlay = OverlayRoute.PlatformPlayer(card, offlineUrl = uri, offlineMime = mime)
+                                                        }
+                                                        PlatformSection.FOR_YOU, PlatformSection.FOLLOWING -> key(platformSection) {
+                                                            TikTokFeedWatch(platformSection, account != null, accountRevision,
+                                                                onLogin = { loginMode = AppMode.TIKTOK },
+                                                                onFullscreenChanged = { hasInnerFullScreenOverlay = it },
+                                                                historyScope = scope)
+                                                        }
+                                                        else -> PlatformBrowse(
+                                                            mode = activeMode,
+                                                            onOpen = { overlay = OverlayRoute.PlatformPlayer(it) },
+                                                            onSearch = { rootTab = RootTab.SEARCH },
+                                                            section = platformSection,
+                                                            accountRevision = accountRevision,
+                                                            onLogin = { loginMode = activeMode }
+                                                        )
+                                                    }
                                                     else -> key(accountRevision, subscriptionsRevision) {
                                                         PlatformBrowse(
                                                             mode = activeMode,
@@ -566,7 +644,7 @@ fun MainShell(
                                         }
                                     }
 
-                                    if (!hasInnerFullScreenOverlay) {
+                                    if (!hasInnerFullScreenOverlay && !pictureInPicture) {
                                         Column(Modifier.align(Alignment.TopCenter).fillMaxWidth().statusBarsPadding()) {
                                             DesktopHeader(
                                                 mode = activeMode,
@@ -688,13 +766,43 @@ fun MainShell(
                     onSaved = { subscriptionsRevision++ })
             }
             val release = updateNotice
-            if (release != null && overlay == OverlayRoute.None && !hasInnerFullScreenOverlay &&
+            if (firstLaunchNotice) {
+                val dismiss = {
+                    settingsStore.markFirstLaunchNoticeHandled()
+                    firstLaunchNotice = false
+                    onFirstLaunchNoticeDismissed()
+                }
+                AlertDialog(
+                    onDismissRequest = dismiss,
+                    title = { Text("免费开源软件") },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("MyDouyin Android 平板版是免费开源软件。如果你是通过任何渠道付费购买的，请立即申请退款。")
+                            Text("欢迎到酷安关注项目作者。")
+                        }
+                    },
+                    confirmButton = { TextButton(onClick = dismiss) { Text("我知道了") } },
+                    dismissButton = {
+                        TextButton(onClick = {
+                            runCatching { uriHandler.openUri(DEVELOPER_COOLAPK_URL) }.onFailure {
+                                Toast.makeText(context, "无法打开作者的酷安主页", Toast.LENGTH_SHORT).show()
+                            }
+                        }) { Text("前往酷安关注") }
+                    }
+                )
+            } else if (release != null && overlay == OverlayRoute.None && !hasInnerFullScreenOverlay &&
                 loginMode == null && !managingSubscriptions && douyinInbox == null
             ) {
                 AlertDialog(
                     onDismissRequest = { updateNotice = null },
                     title = { Text("发现新版本 ${release.tag}") },
-                    text = { Text("在 GitHub 发布页查看更新说明并下载 APK。") },
+                    text = {
+                        Column(Modifier.heightIn(max = 240.dp).verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (release.changes.isEmpty()) Text("可在 GitHub 发布页查看版本详情并下载 APK。")
+                            else release.changes.forEach { change -> Text("• $change") }
+                        }
+                    },
                     confirmButton = {
                         TextButton(onClick = {
                             runCatching { uriHandler.openUri(release.releaseUrl) }.onSuccess {

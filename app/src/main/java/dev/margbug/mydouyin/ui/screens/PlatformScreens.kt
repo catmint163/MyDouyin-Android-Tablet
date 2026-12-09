@@ -25,6 +25,7 @@ import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
 import dev.margbug.mydouyin.data.*
 import dev.margbug.mydouyin.ui.components.ExoVideoPlayer
+import dev.margbug.mydouyin.ui.components.formatDuration
 import dev.margbug.mydouyin.ui.components.observePlaybackControls
 import dev.margbug.mydouyin.ui.components.rememberPlaybackControls
 import dev.margbug.mydouyin.ui.cupertino.GlassIconButton
@@ -36,25 +37,38 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 @Composable
-internal fun PlatformBrowse(mode: AppMode, onOpen: (PlatformCard) -> Unit, onSearch: () -> Unit) {
+internal fun PlatformBrowse(
+    mode: AppMode,
+    onOpen: (PlatformCard) -> Unit,
+    onSearch: () -> Unit,
+    section: PlatformSection? = null,
+    accountRevision: Int = 0,
+    onLogin: (() -> Unit)? = null
+) {
     val context = LocalContext.current
     val colors = LocalCupertinoColors.current
     val scope = rememberCoroutineScope()
     var core by remember { mutableStateOf<PlatformCore?>(null) }
-    var channels by remember(mode) { mutableStateOf<List<PlatformChannel>>(emptyList()) }
-    var selected by remember(mode) { mutableStateOf("") }
-    var feed by remember(mode) { mutableStateOf<PlatformFeed?>(null) }
-    var error by remember(mode) { mutableStateOf<String?>(null) }
+    var channels by remember(mode, section) { mutableStateOf<List<PlatformChannel>>(emptyList()) }
+    var selected by remember(mode, section) { mutableStateOf(section?.channel.orEmpty()) }
+    var feed by remember(mode, section) { mutableStateOf<PlatformFeed?>(null) }
+    var error by remember(mode, section) { mutableStateOf<String?>(null) }
     var reload by remember(mode) { mutableIntStateOf(0) }
     var loadingMore by remember(mode) { mutableStateOf(false) }
-    var configuring by remember(mode) { mutableStateOf(false) }
+    var verificationRequired by remember(mode, section) { mutableStateOf(false) }
+    var verifying by remember(mode, section) { mutableStateOf(false) }
 
-    LaunchedEffect(mode, reload) {
+    LaunchedEffect(mode, section, reload) {
         error = null
         try {
             val client = PlatformCore.get(context)
             core = client
-            channels = client.channels(mode.sourceId).filter { it.kind !in setOf("mine", "sources", "disk") }
+            channels = when (section) {
+                PlatformSection.EXPLORE -> client.channels(mode.sourceId)
+                    .filter { it.id in setOf("music", "news", "courses", "sports") }
+                null -> client.channels(mode.sourceId).filter { it.kind !in setOf("mine", "sources", "disk") }
+                else -> listOf(PlatformChannel(section.channel, section.tab.title))
+            }
             if (channels.none { it.id == selected }) selected = channels.firstOrNull()?.id.orEmpty()
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -63,17 +77,19 @@ internal fun PlatformBrowse(mode: AppMode, onOpen: (PlatformCard) -> Unit, onSea
         }
     }
 
-    LaunchedEffect(core, mode, selected, reload) {
+    LaunchedEffect(core, mode, selected, reload, accountRevision) {
         val client = core ?: return@LaunchedEffect
         if (selected.isBlank()) return@LaunchedEffect
         feed = null
         error = null
+        verificationRequired = false
         try {
             feed = client.feed(mode.sourceId, selected)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
-            error = failure.message ?: "内容加载失败"
+            verificationRequired = mode == AppMode.TIKTOK && failure.requiresTikTokVerification()
+            error = if (verificationRequired) "TikTok 要求完成网页验证" else failure.message ?: "内容加载失败"
         }
     }
 
@@ -82,17 +98,10 @@ internal fun PlatformBrowse(mode: AppMode, onOpen: (PlatformCard) -> Unit, onSea
             .padding(horizontal = 12.dp, vertical = 8.dp)
     ) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Text(mode.label, style = MaterialTheme.typography.titleLarge, color = colors.label)
-            Row {
-                TextButton(onClick = onSearch) { Text("引力场") }
-                if (mode in setOf(AppMode.TIKTOK, AppMode.YOUTUBE)) {
-                    TextButton(onClick = { configuring = true }) {
-                        Text("代理设置")
-                    }
-                }
-            }
+            Text(section?.tab?.title ?: mode.label, style = MaterialTheme.typography.titleLarge, color = colors.label)
+            TextButton(onClick = onSearch) { Text("引力场") }
         }
-        if (channels.isNotEmpty()) {
+        if (channels.size > 1) {
             FloatingTabs(
                 channels.take(8), channels.take(8).indexOfFirst { it.id == selected }, { it.title },
                 onSelect = { selected = channels[it].id },
@@ -104,7 +113,12 @@ internal fun PlatformBrowse(mode: AppMode, onOpen: (PlatformCard) -> Unit, onSea
             error != null && page == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(error.orEmpty(), color = colors.secondaryLabel)
-                    TextButton(onClick = { reload++ }) { Text("重试") }
+                    if (onLogin != null && error.orEmpty().contains("登录")) {
+                        TextButton(onClick = onLogin) { Text("登录 ${mode.label}") }
+                    }
+                    TextButton(onClick = {
+                        if (verificationRequired) verifying = true else reload++
+                    }) { Text(if (verificationRequired) "前往网页验证" else "重试") }
                 }
             }
             page == null && (core == null || selected.isNotBlank()) -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -120,10 +134,38 @@ internal fun PlatformBrowse(mode: AppMode, onOpen: (PlatformCard) -> Unit, onSea
                 ) {
                     val cards = listOfNotNull(page.hero) + page.items
                     items(cards.distinctBy { it.id }) { card -> PlatformMediaCard(client, card, onOpen) }
-                    page.shelves.forEach { shelf ->
+                    page.shelves.forEachIndexed { index, shelf ->
                         if (shelf.items.isNotEmpty()) {
                             item(span = { GridItemSpan(maxLineSpan) }) { Text(shelf.title, color = colors.label) }
                             items(shelf.items.distinctBy { it.id }) { card -> PlatformMediaCard(client, card, onOpen) }
+                        }
+                        if (shelf.hasMore && shelf.cursor.isNotBlank()) {
+                            item(span = { GridItemSpan(maxLineSpan) }) {
+                                TextButton(enabled = !loadingMore, onClick = {
+                                    val channel = selected
+                                    loadingMore = true
+                                    scope.launch {
+                                        try {
+                                            val next = client.feed(mode.sourceId, channel, shelf.cursor)
+                                            if (selected == channel && feed === page) {
+                                                val shelves = page.shelves.toMutableList()
+                                                shelves[index] = shelf.copy(
+                                                    items = shelf.items + next.items,
+                                                    cursor = next.nextCursor,
+                                                    hasMore = next.hasMore
+                                                )
+                                                feed = page.copy(shelves = shelves)
+                                            }
+                                        } catch (cancelled: CancellationException) {
+                                            throw cancelled
+                                        } catch (failure: Exception) {
+                                            error = failure.message ?: "加载更多失败"
+                                        } finally {
+                                            loadingMore = false
+                                        }
+                                    }
+                                }) { Text("加载更多 ${shelf.title}") }
+                            }
                         }
                     }
                     if (cards.isEmpty() && page.shelves.all { it.items.isEmpty() }) {
@@ -166,16 +208,24 @@ internal fun PlatformBrowse(mode: AppMode, onOpen: (PlatformCard) -> Unit, onSea
             }
         }
     }
-    if (configuring) {
-        PlatformConfiguration(mode, onDismiss = { configuring = false }, onSaved = { reload++ })
-    }
+    if (verifying) TikTokVerificationDialog(onDismiss = { verifying = false }, onRetry = {
+        verifying = false
+        reload++
+    })
 }
 
 @Composable
 internal fun PlatformMediaCard(core: PlatformCore, card: PlatformCard, onOpen: (PlatformCard) -> Unit) {
-    DesktopMediaCard("", core.imageUrl(card).orEmpty(), card.title, card.author.ifBlank { card.subtitle },
-        { onOpen(card) }, card.coverRatio)
+    val youtube = card.source == "youtube"
+    DesktopMediaCard("", core.imageUrl(card).orEmpty(), card.title,
+        if (youtube) card.author else card.author.ifBlank { card.subtitle }, { onOpen(card) }, card.coverRatio,
+        duration = card.youtubeDuration, secondaryMetadata = card.subtitle.takeIf { youtube })
 }
+
+internal val PlatformCard.youtubeDuration: String?
+    get() = if (source != "youtube") null else badge.ifBlank {
+        if (isLive) "直播" else if (durationSec > 0) formatDuration(durationSec * 1_000) else ""
+    }.ifBlank { null }
 
 @Composable
 internal fun PlatformConfiguration(mode: AppMode, onDismiss: () -> Unit, onSaved: () -> Unit) {
@@ -227,7 +277,10 @@ internal fun PlatformConfiguration(mode: AppMode, onDismiss: () -> Unit, onSaved
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(if (subscription) "TVBox 订阅" else "海外网络代理") },
+        title = { Text(when (mode) {
+            AppMode.TVBOX -> "TVBox 订阅"
+            else -> "海外网络代理"
+        }) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (subscription) {
@@ -294,7 +347,8 @@ internal fun PlatformVideoPlayer(card: PlatformCard, onBack: () -> Unit) {
         error = null
         try {
             val client = PlatformCore.get(context)
-            detail = client.detail(card)
+            // These sources resolve their own video details in /play and have no episode picker.
+            detail = if (card.source == "youtube" || card.source == "tiktok") null else client.detail(card)
             core = client
         } catch (cancelled: CancellationException) {
             throw cancelled

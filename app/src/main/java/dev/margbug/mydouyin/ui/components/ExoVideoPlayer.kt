@@ -11,18 +11,21 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.common.MediaItem
+import androidx.media3.common.C
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -55,6 +58,9 @@ fun ExoVideoPlayer(
     volume: Float = 1f,
     requestHeaders: Map<String, String> = emptyMap(),
     streamMimeType: String? = null,
+    subtitle: MediaItem.SubtitleConfiguration? = null,
+    localDataSource: DataSource.Factory? = null,
+    audioOnly: Boolean = false,
     onPositionUpdate: (posMs: Long, durMs: Long) -> Unit = { _, _ -> },
     onSeekConsumed: () -> Unit = {},
     onVideoSizeChanged: ((width: Int, height: Int) -> Unit)? = null,
@@ -69,7 +75,7 @@ fun ExoVideoPlayer(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val displayMode = resizeMode ?: if (LocalStretchVideoToFill.current) {
-        AspectRatioFrameLayout.RESIZE_MODE_FILL
+        AspectRatioFrameLayout.RESIZE_MODE_ZOOM
     } else AspectRatioFrameLayout.RESIZE_MODE_FIT
     var isBuffering by remember { mutableStateOf(false) }
 
@@ -81,9 +87,9 @@ fun ExoVideoPlayer(
 
     val ownerId = remember(url) { UUID.randomUUID().toString() }
 
-    val localPlayer = remember(context, useBackgroundService, requestHeaders) {
+    val localPlayer = remember(context, useBackgroundService, requestHeaders, localDataSource) {
         if (useBackgroundService) null else {
-            val factory = DefaultDataSource.Factory(
+            val factory = localDataSource ?: DefaultDataSource.Factory(
                 context, DefaultHttpDataSource.Factory().setDefaultRequestProperties(requestHeaders)
             )
             ExoPlayer.Builder(context).setMediaSourceFactory(DefaultMediaSourceFactory(factory)).build()
@@ -100,6 +106,13 @@ fun ExoVideoPlayer(
     }
 
     val activePlayer: Player? = if (useBackgroundService) serviceController else localPlayer
+
+    LaunchedEffect(localPlayer, audioOnly) {
+        localPlayer?.let {
+            it.trackSelectionParameters = it.trackSelectionParameters.buildUpon()
+                .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, audioOnly).build()
+        }
+    }
 
     LaunchedEffect(activePlayer, isActive, volume) {
         if (isActive) activePlayer?.volume = volume.coerceIn(0f, 1f)
@@ -190,7 +203,7 @@ fun ExoVideoPlayer(
         }
     }
 
-    LaunchedEffect(activePlayer, isActive, url, mediaMeta, streamMimeType) {
+    LaunchedEffect(activePlayer, isActive, url, mediaMeta, streamMimeType, subtitle) {
         val player = activePlayer ?: return@LaunchedEffect
         if (!isActive) return@LaunchedEffect
 
@@ -227,6 +240,7 @@ fun ExoVideoPlayer(
                 player.repeatMode = repeatMode
                 player.setPlaybackSpeed(speed)
                 val itemBuilder = MediaItem.Builder().setUri(url)
+                if (subtitle != null) itemBuilder.setSubtitleConfigurations(listOf(subtitle))
                 if (streamMimeType != null) {
                     itemBuilder.setMimeType(streamMimeType)
                 } else if (url.substringBefore('?').endsWith(".m3u8", ignoreCase = true)) {
@@ -287,7 +301,7 @@ fun ExoVideoPlayer(
         }
     }
 
-    Box(modifier = modifier.background(backgroundColor)) {
+    Box(modifier = modifier.clipToBounds().background(backgroundColor)) {
         AndroidView(
             factory = { ctx ->
                 val view = LayoutInflater.from(ctx).inflate(R.layout.view_texture_player, null) as PlayerView

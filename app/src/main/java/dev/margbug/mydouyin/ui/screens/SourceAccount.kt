@@ -171,7 +171,7 @@ internal fun PlatformQrLogin(
         } catch (failure: Exception) {
             val detail = failure.message.orEmpty()
             message = if (mode == AppMode.YOUTUBE && detail.contains("海外代理")) {
-                "暂时连不上 YouTube。可在 YouTube 页面打开「代理设置」，配置后重新获取授权码。"
+                "暂时连不上 YouTube。可在「设置 → 网络」配置海外网络代理，再重新获取授权码。"
             } else detail.ifBlank { "登录服务暂时不可用" }
         } finally {
             waiting = false
