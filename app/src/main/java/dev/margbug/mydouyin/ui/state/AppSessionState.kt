@@ -61,14 +61,24 @@ enum class BiliSubTab(val label: String) {
 }
 
 @Stable
+internal class DouyinFeedState {
+    var videos by mutableStateOf<List<DyVideo>>(emptyList())
+    var pageIndex by mutableIntStateOf(0)
+    var error by mutableStateOf<String?>(null)
+    var excludedIds: Set<String> = emptySet()
+    val savedPositions = mutableMapOf<String, Long>()
+}
+
+// The recommendation and its playback positions survive Activity recreation within the process.
+private val processDouyinFeed = DouyinFeedState()
+
+@Stable
 class DouyinSessionState {
+    internal val feed = processDouyinFeed
     var autoNext by mutableStateOf(false)
     var lastRefreshSignal by mutableIntStateOf(0)
     var activeTab by mutableStateOf(DouyinSubTab.RECOMMEND)
-    var feedVideos by mutableStateOf<List<DyVideo>>(emptyList())
-    var feedPageIndex by mutableIntStateOf(0)
     var feedLoading by mutableStateOf(false)
-    var feedError by mutableStateOf<String?>(null)
 
     var picksTabs by mutableStateOf<List<DyTab>>(emptyList())
     var selectedPicksTab by mutableIntStateOf(0)
@@ -89,7 +99,6 @@ class DouyinSessionState {
 
     var selectedGridVideo by mutableStateOf<DyVideo?>(null)
     var activeLiveRoom by mutableStateOf<DyVideo?>(null)
-    val savedPositions = mutableMapOf<String, Long>()
 }
 
 @Stable

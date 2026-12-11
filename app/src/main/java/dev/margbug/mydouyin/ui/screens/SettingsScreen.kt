@@ -165,6 +165,36 @@ internal fun SettingsScreen(
                 }
             )
             CupertinoListRow(
+                title = "自动隐藏片源切换入口",
+                subtitle = "抖音推荐播放控件收起时生效",
+                trailing = {
+                    CupertinoSwitch(
+                        checked = settings.autoHideSourceSwitcher,
+                        onCheckedChange = { enabled -> settingsStore.update { it.copy(autoHideSourceSwitcher = enabled) } }
+                    )
+                }
+            )
+            CupertinoListRow(
+                title = "自动隐藏顶部操作按钮",
+                subtitle = "抖音推荐播放控件收起时隐藏消息、通知和账号",
+                trailing = {
+                    CupertinoSwitch(
+                        checked = settings.autoHideHeaderActions,
+                        onCheckedChange = { enabled -> settingsStore.update { it.copy(autoHideHeaderActions = enabled) } }
+                    )
+                }
+            )
+            CupertinoListRow(
+                title = "自动隐藏系统状态栏",
+                subtitle = "抖音推荐播放控件收起时隐藏时间、电量等系统信息",
+                trailing = {
+                    CupertinoSwitch(
+                        checked = settings.autoHideStatusBar,
+                        onCheckedChange = { enabled -> settingsStore.update { it.copy(autoHideStatusBar = enabled) } }
+                    )
+                }
+            )
+            CupertinoListRow(
                 title = "显示顶部搜索栏",
                 subtitle = "关闭后仍可从「引力场」搜索",
                 trailing = {

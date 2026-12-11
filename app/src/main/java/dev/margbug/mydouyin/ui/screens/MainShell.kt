@@ -41,6 +41,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import dev.chrisbanes.haze.HazeState
@@ -209,9 +211,9 @@ fun MainShell(
             sessionState.douyin.activeLiveRoom = v
             return
         }
-        val current = sessionState.douyin.feedVideos
-        sessionState.douyin.feedVideos = listOf(v) + current.filterNot { it.id == v.id }
-        sessionState.douyin.feedPageIndex = 0
+        val feed = sessionState.douyin.feed
+        feed.videos = listOf(v) + feed.videos.filterNot { it.id == v.id }
+        feed.pageIndex = 0
         sessionState.douyin.activeTab = DouyinSubTab.RECOMMEND
         sessionState.douyin.selectedGridVideo = null
         sessionState.douyin.activeLiveRoom = null
@@ -293,6 +295,8 @@ fun MainShell(
         add(Triple(CupertinoTabItem("设置", Icons.Default.Settings), rootTab == RootTab.MINE, { rootTab = RootTab.MINE }))
     }
 
+    val douyinRecommendation = activeMode == AppMode.DOUYIN && rootTab == RootTab.HOME &&
+        sessionState.douyin.activeTab == DouyinSubTab.RECOMMEND
     BackHandler(enabled = overlay != OverlayRoute.None || rootTab != RootTab.HOME) {
         if (overlay != OverlayRoute.None) {
             overlay = when (val current = overlay) {
@@ -320,6 +324,10 @@ fun MainShell(
             hasInnerFullScreenOverlay
 
         val view = LocalView.current
+        val ownsStatusBar = overlay == OverlayRoute.None && !hasInnerFullScreenOverlay && !pictureInPicture
+        val douyinControlsHidden = ownsStatusBar && douyinRecommendation &&
+            settings.autoHidePlaybackControls && feedControls?.visible == false
+        val hideStatusBar = douyinControlsHidden && settings.autoHideStatusBar
         if (!view.isInEditMode) {
             SideEffect {
                 val window = (view.context as? Activity)?.window ?: return@SideEffect
@@ -327,6 +335,17 @@ fun MainShell(
                 val lightBars = !c.isDark && !isDarkMediaBackdrop
                 controller.isAppearanceLightStatusBars = lightBars
                 controller.isAppearanceLightNavigationBars = lightBars
+            }
+            LaunchedEffect(view, ownsStatusBar, hideStatusBar) {
+                if (!ownsStatusBar) return@LaunchedEffect
+                val window = (view.context as? Activity)?.window ?: return@LaunchedEffect
+                val controller = WindowCompat.getInsetsController(window, view)
+                if (hideStatusBar) {
+                    controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                    controller.hide(WindowInsetsCompat.Type.statusBars())
+                } else {
+                    controller.show(WindowInsetsCompat.Type.statusBars())
+                }
             }
         }
 
@@ -622,7 +641,7 @@ fun MainShell(
                                                         }
                                                         else -> {
                                                             scope.launch {
-                                                                val existing = sessionState.douyin.feedVideos.firstOrNull { it.id == item.id }
+                                                                val existing = sessionState.douyin.feed.videos.firstOrNull { it.id == item.id }
                                                                 val target = existing ?: runCatching { repo.dyVideo(item.id) }.getOrNull()
                                                                 if (target != null) {
                                                                     openDouyinVideoInFeed(target)
@@ -644,7 +663,12 @@ fun MainShell(
                                         }
                                     }
 
-                                    if (!hasInnerFullScreenOverlay && !pictureInPicture) {
+                                    val showSourceSwitcher = !douyinControlsHidden || !settings.autoHideSourceSwitcher
+                                    val showHeaderActions = !douyinControlsHidden || !settings.autoHideHeaderActions
+                                    val showHeaderSearch = settings.showHeaderSearch && showNavigation
+                                    if (!hasInnerFullScreenOverlay && !pictureInPicture &&
+                                        (showSourceSwitcher || showHeaderActions || showHeaderSearch || (!tabletLayout && showNavigation))
+                                    ) {
                                         Column(Modifier.align(Alignment.TopCenter).fillMaxWidth().statusBarsPadding()) {
                                             DesktopHeader(
                                                 mode = activeMode,
@@ -654,7 +678,9 @@ fun MainShell(
                                                     focus.clearFocus()
                                                     switcherOpen = true
                                                 },
-                                                showSearch = settings.showHeaderSearch && showNavigation,
+                                                showSearch = showHeaderSearch,
+                                                showSourceSwitcher = showSourceSwitcher,
+                                                showActions = showHeaderActions,
                                                 playbackControls = activeControls,
                                                 onSearch = {
                                                     focus.clearFocus()
@@ -683,13 +709,34 @@ fun MainShell(
                                                 },
                                                 compact = !tabletLayout
                                             )
-                                            if (!tabletLayout && showNavigation) {
+                                        }
+                                        if (!tabletLayout && showNavigation && !switcherOpen) {
+                                            val tabPrefix = "${activeMode.sourceId}:"
+                                            val tabs = desktopTabs.map { it.first }
+                                            key(activeMode) {
                                                 CompactNavigation(
-                                                    tabs = desktopTabs.map { it.first },
+                                                    tabs = tabs,
                                                     selectedIndex = desktopTabs.indexOfFirst { it.second },
                                                     onSelect = { desktopTabs[it].third() },
-                                                    modifier = Modifier.align(Alignment.CenterHorizontally)
-                                                        .padding(horizontal = 8.dp).then(navigationInput)
+                                                    modifier = Modifier.matchParentSize(),
+                                                    preferredTabs = if (activeMode == AppMode.DOUYIN) {
+                                                        listOf(DouyinSubTab.RECOMMEND.label, DouyinSubTab.FOLLOWING.label)
+                                                    } else emptyList(),
+                                                    collectedTabs = tabs.map { it.title }.filterTo(mutableSetOf()) {
+                                                        tabPrefix + it in settings.collectedCompactTabs
+                                                    },
+                                                    onToggleCollected = { title ->
+                                                        val tabKey = tabPrefix + title
+                                                        settingsStore.update { current ->
+                                                            val collected = current.collectedCompactTabs
+                                                            current.copy(collectedCompactTabs = if (tabKey in collected) {
+                                                                collected - tabKey
+                                                            } else {
+                                                                collected + tabKey
+                                                            })
+                                                        }
+                                                    },
+                                                    playbackControls = activeControls
                                                 )
                                             }
                                         }

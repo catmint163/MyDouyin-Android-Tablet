@@ -27,11 +27,14 @@ import androidx.compose.material.icons.filled.CropFree
 import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -147,11 +150,18 @@ internal fun DesktopPlaybackBar(
     onSpeed: () -> Unit,
     onMute: () -> Unit,
     onZoom: (() -> Unit)?,
-    onFullscreen: (() -> Unit)?
+    onFullscreen: (() -> Unit)?,
+    compact: Boolean = false,
+    moreOptions: Boolean = false,
+    onMoreOptionsChange: (Boolean) -> Unit = {}
 ) {
     BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val wideBar = maxWidth >= 550.dp
+        val wideBar = maxWidth >= if (compact) 440.dp else 550.dp
         val showDanmaku = danmaku != null && maxWidth >= 420.dp
+        val hasMoreOptions = compact && !wideBar && (autoNext != null || quality != null || onZoom != null)
+        LaunchedEffect(hasMoreOptions, moreOptions) {
+            if (!hasMoreOptions && moreOptions) onMoreOptionsChange(false)
+        }
         Column {
             if (duration > 0) {
                 SlimProgressBar(
@@ -178,18 +188,25 @@ internal fun DesktopPlaybackBar(
                 if (duration > 0) {
                     Text(
                         "${formatDuration(position)} / ${formatDuration(duration)}",
+                        modifier = if (compact) Modifier.weight(1f) else Modifier,
                         color = Color.White.copy(alpha = 0.85f),
                         style = MaterialTheme.typography.labelMedium,
-                        maxLines = 1
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
                 if (showDanmaku) {
                     DesktopBarText("弹幕", onToggleDanmaku, danmaku)
+                } else if (compact && danmaku != null) {
+                    IconButton(onClick = onToggleDanmaku, modifier = Modifier.size(32.dp)) {
+                        Icon(Icons.Default.Subtitles, if (danmaku) "关闭弹幕" else "开启弹幕",
+                            Modifier.size(17.dp), tint = Color.White.copy(alpha = if (danmaku) 1f else 0.58f))
+                    }
                 }
-                Spacer(Modifier.weight(1f))
+                if (!compact || duration <= 0) Spacer(Modifier.weight(1f))
                 if (wideBar && autoNext != null) DesktopBarText("连播", onToggleAutoNext, autoNext)
                 if (wideBar && quality != null) DesktopBarText(quality, onQuality)
-                DesktopBarText(if (speed == 1f) "倍速" else "${speed}×", onSpeed)
+                DesktopBarText(if (speed == 1f && !compact) "倍速" else "${speed}×", onSpeed)
                 IconButton(onClick = onMute, modifier = Modifier.size(32.dp)) {
                     Icon(if (muted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
                         if (muted) "取消静音" else "静音", Modifier.size(17.dp), tint = Color.White)
@@ -198,6 +215,42 @@ internal fun DesktopPlaybackBar(
                     IconButton(onClick = onZoom, modifier = Modifier.size(32.dp)) {
                         Icon(Icons.Default.CropFree, if (zoom) "适应画面" else "去黑边",
                             Modifier.size(17.dp), tint = if (zoom) LocalCupertinoColors.current.accent else Color.White)
+                    }
+                }
+                if (hasMoreOptions) {
+                    Box {
+                        IconButton(onClick = { onMoreOptionsChange(true) }, modifier = Modifier.size(32.dp)) {
+                            Icon(Icons.Default.MoreHoriz, "更多播放选项", Modifier.size(18.dp), tint = Color.White)
+                        }
+                        DropdownMenu(expanded = moreOptions, onDismissRequest = { onMoreOptionsChange(false) }) {
+                            if (autoNext != null) {
+                                DropdownMenuItem(
+                                    text = { Text(if (autoNext) "关闭连播" else "开启连播") },
+                                    onClick = {
+                                        onMoreOptionsChange(false)
+                                        onToggleAutoNext()
+                                    }
+                                )
+                            }
+                            if (quality != null) {
+                                DropdownMenuItem(
+                                    text = { Text("画质 · $quality") },
+                                    onClick = {
+                                        onMoreOptionsChange(false)
+                                        onQuality()
+                                    }
+                                )
+                            }
+                            if (onZoom != null) {
+                                DropdownMenuItem(
+                                    text = { Text(if (zoom) "适应画面" else "去黑边") },
+                                    onClick = {
+                                        onMoreOptionsChange(false)
+                                        onZoom()
+                                    }
+                                )
+                            }
+                        }
                     }
                 }
                 if (onFullscreen != null) {
@@ -220,13 +273,15 @@ private fun DesktopBarText(label: String, onClick: () -> Unit, active: Boolean? 
     ) {
         Text(
             label,
+            modifier = Modifier.widthIn(max = 68.dp),
             color = when (active) {
                 true -> Color.White
                 false -> Color.White.copy(alpha = 0.58f)
                 null -> Color.White.copy(alpha = 0.88f)
             },
             style = MaterialTheme.typography.labelMedium,
-            maxLines = 1
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }

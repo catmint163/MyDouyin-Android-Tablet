@@ -2,6 +2,7 @@ package dev.margbug.mydouyin.ui.screens
 
 import android.content.Intent
 import android.content.pm.ActivityInfo
+import android.content.res.Configuration
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
@@ -49,6 +50,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
@@ -62,6 +64,9 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.currentStateAsState
 import coil3.compose.AsyncImage
 import dev.margbug.mydouyin.core.CoreManager
 import dev.margbug.mydouyin.core.DouyinWebBridge
@@ -73,11 +78,16 @@ import dev.margbug.mydouyin.data.model.CommentsResponse
 import dev.margbug.mydouyin.data.model.DyVideo
 import dev.margbug.mydouyin.data.model.HubHistoryItem
 import dev.margbug.mydouyin.player.MediaTrackMeta
+import dev.margbug.mydouyin.player.DouyinPlaybackCache
 import dev.margbug.mydouyin.ui.components.*
 import dev.margbug.mydouyin.ui.cupertino.CupertinoGlassSurface
 import dev.chrisbanes.haze.HazeState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import dev.chrisbanes.haze.hazeSource
 import dev.margbug.mydouyin.ui.cupertino.GlassIconButton
 import dev.margbug.mydouyin.ui.cupertino.LocalHazeState
@@ -111,25 +121,52 @@ fun DouyinScreen(
     val c = LocalCupertinoColors.current
     val tabletLayout = LocalTabletLayout.current
     val scope = rememberCoroutineScope()
+    val feed = state.feed
     var widescreenActive by remember { mutableStateOf(false) }
+    var feedRequest by remember { mutableStateOf<Job?>(null) }
+    var feedRequestId by remember { mutableIntStateOf(0) }
 
     fun loadMoreFeed(reset: Boolean = false) {
-        if (state.feedLoading) return
-        scope.launch {
-            state.feedLoading = true
-            state.feedError = null
-            runCatching { repo.dyFeed() }
-                .onSuccess { items ->
-                    if (reset) {
-                        state.feedVideos = items
-                        state.feedPageIndex = 0
-                    } else {
-                        val existingIds = state.feedVideos.mapTo(HashSet()) { it.id }
-                        state.feedVideos = state.feedVideos + items.filter { it.id !in existingIds }
+        if (!reset && state.feedLoading) return
+        val requestId = ++feedRequestId
+        feedRequest?.cancel()
+        if (reset) {
+            feed.savedPositions.clear()
+            feed.videos = emptyList()
+            feed.pageIndex = 0
+        }
+        state.feedLoading = true
+        feed.error = null
+        feedRequest = scope.launch {
+            try {
+                if (reset || feed.videos.isEmpty()) {
+                    feed.excludedIds = try {
+                        repo.hubHistory().asSequence().filter { it.src == "douyin" }
+                            .take(100).map { it.id }.toSet()
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        feed.excludedIds
                     }
                 }
-                .onFailure { state.feedError = it.message }
-            state.feedLoading = false
+                repeat(3) {
+                    val existingIds = feed.videos.mapTo(HashSet()) { it.id }
+                    val fresh = repo.dyFeed().filter {
+                        it.id !in feed.excludedIds && existingIds.add(it.id)
+                    }
+                    if (fresh.isNotEmpty()) {
+                        feed.videos = feed.videos + fresh
+                        return@launch
+                    }
+                }
+                if (feed.videos.isEmpty()) feed.error = "暂时没有新推荐，请重试"
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                feed.error = failure.message ?: "推荐视频加载失败"
+            } finally {
+                if (requestId == feedRequestId) state.feedLoading = false
+            }
         }
     }
 
@@ -184,8 +221,10 @@ fun DouyinScreen(
         }
     }
 
-    LaunchedEffect(state.activeTab) {
-        if (state.activeTab == DouyinSubTab.RECOMMEND && state.feedVideos.isEmpty()) loadMoreFeed(reset = false)
+    LaunchedEffect(state.activeTab, isScreenActive) {
+        if (isScreenActive && state.activeTab == DouyinSubTab.RECOMMEND && feed.videos.isEmpty() && feed.error == null) {
+            loadMoreFeed()
+        }
     }
 
     LaunchedEffect(accountKey) {
@@ -210,12 +249,7 @@ fun DouyinScreen(
         if (refreshSignal > state.lastRefreshSignal) {
             state.lastRefreshSignal = refreshSignal
             when (state.activeTab) {
-                DouyinSubTab.RECOMMEND -> {
-                    state.savedPositions.clear()
-                    state.feedVideos = emptyList()
-                    state.feedPageIndex = 0
-                    loadMoreFeed(reset = true)
-                }
+                DouyinSubTab.RECOMMEND -> loadMoreFeed(reset = true)
                 DouyinSubTab.PICKS -> {
                     state.picksVideos = emptyList()
                     loadPicks(state.selectedPicksTab, reset = true)
@@ -294,10 +328,7 @@ fun DouyinScreen(
                     state = state,
                     isScreenActive = isScreenActive,
                     onNeedMore = { loadMoreFeed(reset = false) },
-                    onRefresh = {
-                        state.feedVideos = emptyList()
-                        loadMoreFeed(reset = true)
-                    },
+                    onRefresh = { loadMoreFeed(reset = true) },
                     onWidescreenChange = { ws -> widescreenActive = ws }
                 )
             }
@@ -480,13 +511,14 @@ private fun DouyinFeedPager(
     onWidescreenChange: (Boolean) -> Unit
 ) {
     val c = LocalCupertinoColors.current
-    val videos = state.feedVideos
+    val feed = state.feed
+    val videos = feed.videos
     if (videos.isEmpty()) {
         Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
             when {
                 state.feedLoading -> CircularProgressIndicator(color = c.accent)
-                state.feedError != null -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(state.feedError ?: "", color = Color.White, modifier = Modifier.padding(16.dp))
+                feed.error != null -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(feed.error ?: "", color = Color.White, modifier = Modifier.padding(16.dp))
                     Button(
                         onClick = onRefresh,
                         shape = RoundedCornerShape(18.dp),
@@ -503,7 +535,7 @@ private fun DouyinFeedPager(
         return
     }
 
-    val safeInitPage = state.feedPageIndex.coerceIn(0, (videos.size - 1).coerceAtLeast(0))
+    val safeInitPage = feed.pageIndex.coerceIn(0, (videos.size - 1).coerceAtLeast(0))
     val pagerState = rememberPagerState(initialPage = safeInitPage, pageCount = { videos.size })
     val controls = remember { PlaybackControlsVisibility() }
     RegisterFeedPlaybackControls(controls, isScreenActive)
@@ -548,21 +580,22 @@ private fun DouyinFeedPager(
     }
 
     LaunchedEffect(pagerState.currentPage, videos.size) {
-        state.feedPageIndex = pagerState.currentPage
+        feed.pageIndex = pagerState.currentPage
         if (pagerState.currentPage >= videos.size - 2) {
             onNeedMore()
         }
     }
 
-    LaunchedEffect(state.feedPageIndex) {
-        if (state.feedPageIndex != pagerState.currentPage && state.feedPageIndex in videos.indices) {
-            pagerState.scrollToPage(state.feedPageIndex)
+    LaunchedEffect(feed.pageIndex) {
+        if (feed.pageIndex != pagerState.currentPage && feed.pageIndex in videos.indices) {
+            pagerState.scrollToPage(feed.pageIndex)
         }
     }
 
     VerticalPager(
         state = pagerState,
         beyondViewportPageCount = 1,
+        key = { videos[it].id },
         modifier = Modifier.fillMaxSize()
     ) { page ->
         val vid = videos[page]
@@ -571,11 +604,12 @@ private fun DouyinFeedPager(
             settings = settings,
             video = vid,
             isActive = isScreenActive && pagerState.currentPage == page,
+            prepareNext = isScreenActive && page == pagerState.currentPage + 1,
             feedControls = controls,
             autoNext = state.autoNext,
             onAutoNextChanged = { state.autoNext = it },
-            savedPositionMs = state.savedPositions[vid.id] ?: 0L,
-            onSavePosition = { ms -> state.savedPositions[vid.id] = ms },
+            savedPositionMs = feed.savedPositions[vid.id] ?: 0L,
+            onSavePosition = { ms -> feed.savedPositions[vid.id] = ms },
             onSkipNext = if (page < videos.lastIndex) {
                 { scope.launch { pagerState.animateScrollToPage(page + 1) } }
             } else null,
@@ -599,6 +633,7 @@ private fun DouyinVideoPage(
     settings: AppSettings,
     video: DyVideo,
     isActive: Boolean,
+    prepareNext: Boolean = false,
     feedControls: PlaybackControlsVisibility? = null,
     autoNext: Boolean = false,
     onAutoNextChanged: (Boolean) -> Unit = {},
@@ -614,6 +649,7 @@ private fun DouyinVideoPage(
     val c = LocalCupertinoColors.current
     val context = LocalContext.current
     val activity = LocalActivity.current
+    val portraitPlayer = LocalConfiguration.current.orientation == Configuration.ORIENTATION_PORTRAIT
     val haptic = LocalHapticFeedback.current
     val clock = remember(video.id) { PlaybackClock() }
     val socialScope = rememberCoroutineScope()
@@ -626,6 +662,7 @@ private fun DouyinVideoPage(
     var speed by remember { mutableFloatStateOf(settings.defaultSpeed) }
     var longPressBoosting by remember(video.id) { mutableStateOf(false) }
     var showSpeedPicker by remember(video.id) { mutableStateOf(false) }
+    var showPlaybackOptions by remember(video.id, portraitPlayer) { mutableStateOf(false) }
     var showDanmaku by remember { mutableStateOf(settings.danmakuEnabled) }
     var showLiveChat by remember(video.id) { mutableStateOf(settings.danmakuEnabled) }
     var liveRoomDetails by remember(video.id) { mutableStateOf(video.live) }
@@ -666,7 +703,9 @@ private fun DouyinVideoPage(
     var writingFeedback by remember(video.id) { mutableStateOf(false) }
     var showQualities by remember { mutableStateOf(false) }
     val controls = feedControls ?: remember(video.id) { PlaybackControlsVisibility() }
-    if (isActive) PlaybackControlsTimeout(controls, showSpeedPicker || showQualities || showMore || showShare || showComments)
+    if (isActive) PlaybackControlsTimeout(
+        controls, showSpeedPicker || showPlaybackOptions || showQualities || showMore || showShare || showComments
+    )
     val openAuthor = LocalOpenDouyinAuthor.current
     val qualities = remember(video.qualities) {
         video.qualities.filter { it.name.isNotBlank() && it.playUrl.isNotBlank() }.distinctBy { it.name }
@@ -678,6 +717,12 @@ private fun DouyinVideoPage(
     val requestedUrl = if (video.isLive) selectedLiveQuality?.playUrl ?: video.playUrl
         else qualities.getOrNull(selectedQuality - 1)?.playUrl ?: video.playUrl
     var loadedUrl by remember(video.id) { mutableStateOf<String?>(null) }
+    var historyRecorded by remember(video.id) { mutableStateOf(false) }
+    var preloadFailed by remember(video.id, requestedUrl) { mutableStateOf(false) }
+    val latestIsActive by rememberUpdatedState(isActive)
+    val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+    val canPreload = prepareNext && lifecycleState.isAtLeast(Lifecycle.State.STARTED) &&
+        !video.isLive && !video.isAlbum
     val tabletPlayer = LocalTabletLayout.current && !widescreenMode
     val mediaHaze = remember { HazeState() }
     val shareLink = remember(video.id, video.isLive, liveWebRid, video.isAlbum) {
@@ -733,7 +778,6 @@ private fun DouyinVideoPage(
 
     val boostSpeed = if (speed >= 2.0f) 3.0f else 2.0f
     val effectiveSpeed = if (video.isLive) 1f else if (longPressBoosting) boostSpeed else speed
-    val isWidescreenVideo = videoWidth > 0 && videoHeight > 0 && (videoWidth.toFloat() / videoHeight.toFloat()) > 1.15f
 
     fun setWidescreen(enabled: Boolean) {
         if (isManagedWidescreen) {
@@ -817,8 +861,9 @@ private fun DouyinVideoPage(
         }
     }
 
-    LaunchedEffect(isActive, video.id, requestedUrl) {
-        if (isActive && (proxyUrl == null || loadedUrl != requestedUrl) && !video.isAlbum &&
+    val shouldResolve = isActive || canPreload
+    LaunchedEffect(shouldResolve, video.id, requestedUrl, isActive && preloadFailed) {
+        if (shouldResolve && (proxyUrl == null || loadedUrl != requestedUrl) && !video.isAlbum &&
             (video.isLive || requestedUrl.isNotBlank())
         ) {
             playError = null
@@ -836,8 +881,18 @@ private fun DouyinVideoPage(
                 }
             } else {
                 runCatching {
-                    val res = repo.dyPlay(requestedUrl, vod = true)
-                    res.routeId to res.proxyUrl
+                    // Retain the registered route ID even if the pager cancels during the request.
+                    var pendingRoute: String? = null
+                    try {
+                        val res = withContext(NonCancellable) {
+                            repo.dyPlay(requestedUrl, vod = true).also { pendingRoute = it.routeId }
+                        }
+                        ensureActive()
+                        res.routeId to res.proxyUrl
+                    } catch (cancelled: CancellationException) {
+                        withContext(NonCancellable) { pendingRoute?.let { repo.releaseStream(it) } }
+                        throw cancelled
+                    }
                 }
             }
             playTask
@@ -847,21 +902,52 @@ private fun DouyinVideoPage(
                     loadedUrl = requestedUrl
                     routeId = rid
                     proxyUrl = url
-                    if (previousRoute.isNotBlank() && previousRoute != rid) repo.releaseStream(previousRoute)
-                    if (previousRoute.isNotBlank()) return@onSuccess
-                    repo.saveHistory(
-                        HubHistoryItem(
-                            src = "douyin",
-                            id = video.id,
-                            title = video.desc.ifBlank { video.author },
-                            author = video.author,
-                            cover = video.cover.ifBlank { video.poster },
-                            durMs = video.durationMs
-                        )
-                    )
+                    if (previousRoute.isNotBlank() && previousRoute != rid) {
+                        withContext(NonCancellable) { repo.releaseStream(previousRoute) }
+                    }
                 }
-                .onFailure { playError = if (video.isLive) liveFailureMessage(it, "直播暂时无法播放") else it.message }
+                .onFailure {
+                    if (it is CancellationException) throw it
+                    if (latestIsActive) {
+                        playError = if (video.isLive) liveFailureMessage(it, "直播暂时无法播放") else it.message
+                    } else {
+                        preloadFailed = true
+                    }
+                }
         }
+    }
+
+    // Becoming the current page keeps the existing request and the same cache key.
+    LaunchedEffect(shouldResolve, proxyUrl, lifecycleState.isAtLeast(Lifecycle.State.STARTED)) {
+        val url = proxyUrl ?: return@LaunchedEffect
+        if (canPreload) {
+            try {
+                DouyinPlaybackCache.preload(context, url)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // The service can still stream this URL when playback begins.
+            }
+        }
+    }
+
+    LaunchedEffect(isActive, proxyUrl, requestedUrl) {
+        if (isActive && proxyUrl != null && loadedUrl == requestedUrl && !historyRecorded) {
+            repo.saveHistory(
+                HubHistoryItem(
+                    src = "douyin",
+                    id = video.id,
+                    title = video.desc.ifBlank { video.author },
+                    author = video.author,
+                    cover = video.cover.ifBlank { video.poster },
+                    durMs = video.durationMs
+                )
+            )
+            historyRecorded = true
+        }
+    }
+
+    LaunchedEffect(isActive, video.id) {
         if (isActive && danmakuList.isEmpty() && !video.isAlbum && !video.isLive) {
             runCatching { repo.dyDanmaku(video.id, video.durationMs.coerceAtLeast(30_000L)) }
                 .onSuccess { danmakuList = it }
@@ -1199,7 +1285,25 @@ private fun DouyinVideoPage(
                                             { open(video.copy(live = liveRoomDetails, qualities = liveQualities)) }
                                         }
                                     )
-                                } else if (tabletPlayer) {
+                                } else if (!tabletPlayer && (!portraitPlayer || video.isAlbum)) {
+                                    val canEnterFullscreen = videoWidth > 0 && videoHeight > 0 &&
+                                        videoWidth.toFloat() / videoHeight > 1.15f
+                                    FeedPlaybackDock(
+                                        isPlaying = isPlaying,
+                                        position = posMs,
+                                        duration = if (video.isAlbum) 0L else durMs,
+                                        showDanmaku = showDanmaku,
+                                        speed = speed,
+                                        fullscreen = widescreenMode,
+                                        onTogglePlay = { isPlaying = !isPlaying },
+                                        onSeek = { seekToMs = it },
+                                        onToggleDanmaku = if (video.isAlbum) null else ({ showDanmaku = !showDanmaku }),
+                                        onSpeed = { showSpeedPicker = true },
+                                        onFullscreen = if (!video.isAlbum && (canEnterFullscreen || widescreenMode)) {
+                                            { setWidescreen(!widescreenMode) }
+                                        } else null
+                                    )
+                                } else {
                                     DesktopPlaybackBar(
                                         isPlaying = isPlaying,
                                         position = posMs,
@@ -1219,23 +1323,12 @@ private fun DouyinVideoPage(
                                         onSpeed = { showSpeedPicker = true },
                                         onMute = { muted = !muted },
                                         onZoom = if (settings.stretchVideoToFill) null else ({ zoom = !zoom }),
-                                        onFullscreen = if (video.isAlbum) null else ({ setWidescreen(true) })
+                                        onFullscreen = if (video.isAlbum) null else ({ setWidescreen(!widescreenMode) }),
+                                        compact = !tabletPlayer,
+                                        moreOptions = showPlaybackOptions,
+                                        onMoreOptionsChange = { showPlaybackOptions = it }
                                     )
-                                } else FeedPlaybackDock(
-                                    isPlaying = isPlaying,
-                                    position = posMs,
-                                    duration = if (video.isAlbum || video.isLive) 0L else durMs,
-                                    showDanmaku = showDanmaku,
-                                    speed = speed,
-                                    fullscreen = widescreenMode,
-                                    onTogglePlay = { isPlaying = !isPlaying },
-                                    onSeek = { seekToMs = it },
-                                    onToggleDanmaku = if (video.isAlbum || video.isLive) null else ({ showDanmaku = !showDanmaku }),
-                                    onSpeed = { showSpeedPicker = true },
-                                    onFullscreen = if (!video.isAlbum && (tabletPlayer || isWidescreenVideo || widescreenMode)) {
-                                        { setWidescreen(!widescreenMode) }
-                                    } else null
-                                )
+                                }
                             }
                         }
                     }
