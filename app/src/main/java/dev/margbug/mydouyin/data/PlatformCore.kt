@@ -108,6 +108,7 @@ data class PlatformDetail(
     val card: PlatformCard? = null,
     val related: List<PlatformCard> = emptyList(),
     val resumePositionSec: Long = 0,
+    val resumeEpisodeIndex: Int = 0,
     val followed: Boolean = false
 )
 
@@ -241,7 +242,7 @@ internal fun Exception.requiresTikTokVerification(): Boolean =
         message.orEmpty().contains("tiktok: verification required", ignoreCase = true) ||
         message.orEmpty().contains("TikTok 要求人机验证")
 
-/** Local client for MyDouyin v0.2.80's Android core API. */
+/** Local client for the upstream Android core API. */
 internal class PlatformCore private constructor(context: Context, endpoint: PlatformEndpoint) {
     private val api = endpoint.apiBaseUrl.toHttpUrl()
     private val token = endpoint.token
@@ -488,11 +489,11 @@ internal class PlatformCore private constructor(context: Context, endpoint: Plat
                         )
                     )
                 } catch (error: LinkageError) {
-                    throw IOException("七源内核未能加载", error)
+                    throw IOException("多源内核未能加载", error)
                 }
                 val address = endpoint.apiBaseUrl.toHttpUrlOrNull()
                 if (endpoint.error.isNotBlank() || address?.host != "127.0.0.1" || endpoint.token.isBlank()) {
-                    throw IOException(endpoint.error.ifBlank { "七源内核启动失败" })
+                    throw IOException(endpoint.error.ifBlank { "多源内核启动失败" })
                 }
                 PlatformCore(context.applicationContext, endpoint).also { client = it }
             }

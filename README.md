@@ -5,8 +5,8 @@
 ## 下载与安装
 
 - 从 [GitHub Releases](https://github.com/catmint163/MyDouyin-Android-Tablet/releases) 下载 `MyDouyin-Tablet-Preview.apk`。适用于 **Android 8.0（API 26）及以上的 ARM64（arm64-v8a）设备**。
-- 预览 APK 使用调试签名，应用 ID 为 `dev.margbug.mydouyin.android.tabletpreview`。可以与原项目的应用并存，验证和安装均无需 root。
-- 在设备上打开 APK 安装，或运行 `adb install -r MyDouyin-Tablet-Preview.apk`。跨机器生成的调试 APK 可能使用不同签名，更新已有安装时需要签名一致。
+- 预览版应用 ID 为 `dev.margbug.mydouyin.android.tabletpreview`，可以与原项目的应用并存。启用固定签名后的 GitHub Release APK 使用同一张长期证书，本地调试构建使用开发机的调试证书。
+- 在设备上打开 APK 安装，或运行 `adb install -r MyDouyin-Tablet-Preview.apk`。已经安装的旧版本如果使用不同证书，首次转到固定签名需要先备份所需数据，再卸载旧包并安装新包。卸载会清除该应用的本地登录状态、设置和记录。
 
 应用启动时检查 GitHub Releases，距上次检查超过一小时后回到前台也会检查。「设置 → 应用更新」支持手动检查。发布新版时推送版本号递增的标签（例如 `v0.2.78`）。构建工作流会用标签设置 APK 版本号并发布 APK，已安装的应用下次检查时会提示。普通分支提交会生成构建制品，更新通知以公开发布的 APK 为准。
 
@@ -19,6 +19,7 @@
 - 抖音和红果支持竖向连续浏览。抖音作者头像通往原生作品页。右上角的抖音账号头像打开「作品」「喜欢」「收藏」「观看历史」「稍后再看」，各栏目支持分页和播放。关注由官方页面处理。
 - 抖音评论在横屏从右侧叠在视频上，竖屏显示底部评论面板。面板提供作者作品、合集、相关推荐、评论点赞和发布视频评论。楼中楼回复列表支持展开和分页，遇到账号验证时可在应用内打开抖音官方页面。
 - 抖音点播可在设置中开启「自动选择最高画质」。手动选择档位会作为后续视频的画质上限，片源缺少该档位时会选择可用的较低档位。
+- 抖音点播首次以 1× 播放，手动选择的倍速会应用于后续视频。长按只临时加速视频，弹幕保持设定的滚动速度，并按视频进度分段加载。
 - 抖音直播间横屏分列显示播放器与实时互动，竖屏上下排列。直播入口和推荐流里的直播卡片支持画面弹幕、在线人数及直播链接分享。实时互动区显示平台返回的荣誉等级、粉丝团、房管标识和可用表情。
 - 抖音侧边导航提供关注、朋友和短剧。登录页面与评论授权页面适配平板，并把被网页裁切的手机号输入框移回可见区域。
 - B 站横屏点播左侧保留画面、信息和播放控制，右侧提供可收起的选集、评论、相关推荐和弹幕。右栏显示评论总数，有下一页游标时滚动继续加载。支持点赞、投币、收藏、一键三连和稍后再看。
@@ -36,6 +37,7 @@
 | 哔哩哔哩 | 推荐、分区、热门、排行、直播、搜索及横屏分栏点播 | 哔哩哔哩 App 扫码，部分画质和互动需要登录 |
 | YouTube | 公开内容浏览、搜索和点播 | 设备授权码登录，访问和授权取决于网络环境 |
 | 人人视频 | 剧集浏览、搜索、分集和追剧内容 | 人人视频 App 扫码 |
+| 懂片帝 | 推荐、短剧、电影、剧集、动漫、综艺、追剧表、搜索和分集点播 | 通过上游内置插件浏览公开内容 |
 | TVBox | 添加与切换订阅、浏览片源和按当前来源搜索 | 使用右上角订阅管理，个别订阅服务可能另有认证 |
 
 ## 已知限制
@@ -54,9 +56,11 @@
 | --- | --- |
 | `libmydouyin_rust.so` | 本仓库的 [Rust 共享内核](rust-core) |
 | `libhg_bridge.so` | 本仓库的 [红果 Go 桥接](hg-bridge) |
-| `libmydouyin_core.so` | [桌面上游 v0.2.80 的 Android TV 发行包](https://github.com/margbug01/MyDouyin/releases/tag/v0.2.80)，构建工作流校验 SHA-256 后提取 |
+| `libmydouyin_core.so` | [上游 v0.3.10 的 Android TV 发行包](https://github.com/margbug01/MyDouyin/releases/tag/v0.3.10)，构建工作流校验 SHA-256 后提取 |
 
 [Android 构建工作流](.github/workflows/android-build.yml) 包含原生库构建、Gradle 打包和 Actions 制品发布步骤。准备好原生库后，运行 `gradle -I gradle/tablet-preview.init.gradle :app:assembleDebug :app:lintDebug`。输出位于 `app/build/outputs/apk/debug/app-debug.apk`。
+
+推送发布标签前，在 GitHub 仓库的 Actions Secrets 中配置长期密钥库的 `KEYSTORE_BASE64`、`KEYSTORE_PASSWORD`、`KEY_ALIAS` 和 `KEY_PASSWORD`。在 Actions Variables 中配置 `APK_SIGNING_CERT_SHA256`，值为同一证书的 64 位十六进制 SHA-256 指纹（去掉冒号）。每个标签构建会核对三个 APK 的签名，通过后才发布。发布者需保存密钥库备份，后续发行沿用同一密钥和指纹。
 
 ## 致谢与许可
 

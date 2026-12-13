@@ -102,6 +102,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 private val SPEED_OPTIONS = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f, 3.0f)
+private const val DANMAKU_WINDOW_MS = 32_000L
+internal val LocalDouyinSpeedChange = compositionLocalOf<(Float) -> Unit> { {} }
 
 private data class PendingDouyinReply(val request: DouyinReplyRequest, val result: CompletableDeferred<CommentsResponse?>)
 
@@ -606,6 +608,7 @@ private fun DouyinFeedPager(
             isActive = isScreenActive && pagerState.currentPage == page,
             prepareNext = isScreenActive && page == pagerState.currentPage + 1,
             feedControls = controls,
+            onRefreshFeed = onRefresh,
             autoNext = state.autoNext,
             onAutoNextChanged = { state.autoNext = it },
             savedPositionMs = feed.savedPositions[vid.id] ?: 0L,
@@ -635,6 +638,7 @@ private fun DouyinVideoPage(
     isActive: Boolean,
     prepareNext: Boolean = false,
     feedControls: PlaybackControlsVisibility? = null,
+    onRefreshFeed: (() -> Unit)? = null,
     autoNext: Boolean = false,
     onAutoNextChanged: (Boolean) -> Unit = {},
     savedPositionMs: Long = 0L,
@@ -659,7 +663,8 @@ private fun DouyinVideoPage(
     var proxyUrl by remember(video.id) { mutableStateOf<String?>(null) }
     var routeId by remember(video.id) { mutableStateOf("") }
     var isPlaying by remember(video.id) { mutableStateOf(true) }
-    var speed by remember { mutableFloatStateOf(settings.defaultSpeed) }
+    val speed = settings.douyinPlaybackSpeed.takeIf { it in SPEED_OPTIONS } ?: 1f
+    val onSpeedChanged = LocalDouyinSpeedChange.current
     var longPressBoosting by remember(video.id) { mutableStateOf(false) }
     var showSpeedPicker by remember(video.id) { mutableStateOf(false) }
     var showPlaybackOptions by remember(video.id, portraitPlayer) { mutableStateOf(false) }
@@ -677,7 +682,8 @@ private fun DouyinVideoPage(
             if (refreshed.qualities.isNotEmpty()) liveQualities = refreshed.qualities
         }
     }
-    var danmakuList by remember(video.id) { mutableStateOf<List<DanmakuItem>>(emptyList()) }
+    val danmakuWindows = remember(video.id) { mutableStateMapOf<Long, List<DanmakuItem>>() }
+    val danmakuList by remember(danmakuWindows) { derivedStateOf { danmakuWindows.toSortedMap().values.flatten() } }
     var posMs by remember(video.id) { mutableLongStateOf(savedPositionMs) }
     var initialResumeMs by remember(video.id) { mutableLongStateOf(savedPositionMs) }
     var durMs by remember(video.id) { mutableLongStateOf(video.durationMs) }
@@ -947,10 +953,26 @@ private fun DouyinVideoPage(
         }
     }
 
-    LaunchedEffect(isActive, video.id) {
-        if (isActive && danmakuList.isEmpty() && !video.isAlbum && !video.isLive) {
-            runCatching { repo.dyDanmaku(video.id, video.durationMs.coerceAtLeast(30_000L)) }
-                .onSuccess { danmakuList = it }
+    val danmakuWindow = posMs.coerceAtLeast(0L) / DANMAKU_WINDOW_MS
+    val danmakuDuration = durMs
+    LaunchedEffect(isActive, showDanmaku, video.id, danmakuWindow, danmakuDuration) {
+        if (isActive && showDanmaku && !video.isAlbum && !video.isLive && danmakuDuration > 0L) {
+            for (window in listOf(danmakuWindow, danmakuWindow + 1, danmakuWindow - 1)) {
+                val start = window * DANMAKU_WINDOW_MS
+                if (window < 0 || start >= danmakuDuration || start in danmakuWindows) continue
+                launch {
+                    repeat(3) { attempt ->
+                        try {
+                            danmakuWindows[start] = repo.dyDanmaku(video.id, danmakuDuration, start)
+                            return@launch
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (_: Exception) {
+                            if (attempt < 2) delay(750L * (attempt + 1))
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -1105,6 +1127,7 @@ private fun DouyinVideoPage(
                             speedFactor = settings.danmakuSpeed,
                             fontScale = settings.danmakuFontScale,
                             areaRatio = settings.danmakuAreaRatio,
+                            constantScrollSpeed = true,
                             modifier = when {
                                 tabletPlayer -> Modifier.statusBarsPadding()
                                     .padding(top = DesktopHeaderHeight + 8.dp, bottom = 94.dp)
@@ -1339,7 +1362,7 @@ private fun DouyinVideoPage(
                         title = "选择播放倍速",
                         options = SPEED_OPTIONS.map { sp -> "${sp}x" to (sp == speed) },
                         onSelect = { idx ->
-                            speed = SPEED_OPTIONS[idx]
+                            onSpeedChanged(SPEED_OPTIONS[idx])
                             showSpeedPicker = false
                         },
                         onDismiss = { showSpeedPicker = false }
@@ -1363,8 +1386,10 @@ private fun DouyinVideoPage(
                 }
                 if (showMore && shareLink != null) {
                     val actions = buildList<Pair<String, () -> Unit>> {
+                        onRefreshFeed?.let { refresh -> add("刷新推荐" to refresh) }
                         if (!video.isLive) {
-                            add((if (recommended) "取消推荐" else "推荐给朋友") to {
+                            val recommendationLabel = if (recommended) "取消推荐" else "推荐给朋友"
+                            add(recommendationLabel to {
                                 submitFeedback {
                                     val next = !recommended
                                     DouyinWebBridge.setRecommended(context, video.id, next)

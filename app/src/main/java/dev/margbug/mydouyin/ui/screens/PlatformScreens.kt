@@ -34,6 +34,8 @@ import dev.margbug.mydouyin.ui.cupertino.SoftLightOptionOverlay
 import dev.margbug.mydouyin.ui.theme.AppMode
 import dev.margbug.mydouyin.ui.theme.LocalCupertinoColors
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 @Composable
@@ -322,7 +324,7 @@ internal fun PlatformConfiguration(mode: AppMode, onDismiss: () -> Unit, onSaved
 }
 
 @Composable
-internal fun PlatformVideoPlayer(card: PlatformCard, onBack: () -> Unit) {
+internal fun PlatformVideoPlayer(card: PlatformCard, historyScope: CoroutineScope, onBack: () -> Unit) {
     val context = LocalContext.current
     val colors = LocalCupertinoColors.current
     val haze = remember { HazeState() }
@@ -337,10 +339,30 @@ internal fun PlatformVideoPlayer(card: PlatformCard, onBack: () -> Unit) {
     var duration by remember(card) { mutableLongStateOf(0L) }
     var seek by remember(card) { mutableStateOf<Long?>(null) }
     var speed by remember(card) { mutableFloatStateOf(1f) }
+    var quality by remember(card) { mutableStateOf("") }
+    var resumeAfterQuality by remember(card) { mutableStateOf<Long?>(null) }
     var picker by remember(card) { mutableStateOf("") }
     var retry by remember(card) { mutableIntStateOf(0) }
     val controls = rememberPlaybackControls(card.id, picker.isNotEmpty())
     val route = detail?.routes?.getOrNull(routeIndex)
+    val dongpian = card.source == AppMode.DONGPIAN.sourceId
+    val saveProgress by rememberUpdatedState(newValue = {
+        val client = core
+        val session = playback
+        val at = position
+        val length = duration
+        if (dongpian && client != null && session != null && !session.isLive && at >= 1_000L) {
+            historyScope.launch { runCatching { client.recordProgress(card, session.sessionId, at, length) } }
+        }
+    })
+    DisposableEffect(card) { onDispose { saveProgress() } }
+    LaunchedEffect(playback?.sessionId) {
+        if (!dongpian || playback == null) return@LaunchedEffect
+        while (true) {
+            delay(10_000L)
+            if (isPlaying) saveProgress()
+        }
+    }
 
     BackHandler(enabled = picker.isEmpty(), onBack = onBack)
     LaunchedEffect(card, retry) {
@@ -349,6 +371,12 @@ internal fun PlatformVideoPlayer(card: PlatformCard, onBack: () -> Unit) {
             val client = PlatformCore.get(context)
             // These sources resolve their own video details in /play and have no episode picker.
             detail = if (card.source == "youtube" || card.source == "tiktok") null else client.detail(card)
+            if (dongpian) {
+                val episodes = detail?.routes?.getOrNull(routeIndex)?.episodes.orEmpty()
+                if (episodeIndex !in episodes.indices || retry == 0) {
+                    episodeIndex = detail?.resumeEpisodeIndex?.takeIf { it in episodes.indices } ?: 0
+                }
+            }
             core = client
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -358,13 +386,14 @@ internal fun PlatformVideoPlayer(card: PlatformCard, onBack: () -> Unit) {
             else core = PlatformCore.get(context)
         }
     }
-    LaunchedEffect(card, core, detail, routeIndex, episodeIndex) {
+    LaunchedEffect(card, core, detail, routeIndex, episodeIndex, quality) {
         val client = core ?: return@LaunchedEffect
         playback = null
         error = null
         try {
-            val session = client.play(card, route, route?.episodes?.getOrNull(episodeIndex))
-            position = (session.resumePositionSec * 1_000).toLong()
+            val session = client.play(card, route, route?.episodes?.getOrNull(episodeIndex), quality)
+            position = resumeAfterQuality ?: (session.resumePositionSec * 1_000).toLong()
+            resumeAfterQuality = null
             duration = (session.durationSec * 1_000).toLong()
             playback = session
             isPlaying = true
@@ -395,7 +424,7 @@ internal fun PlatformVideoPlayer(card: PlatformCard, onBack: () -> Unit) {
                         speed = speed,
                         repeatMode = Player.REPEAT_MODE_OFF,
                         seekToMs = seek,
-                        initialPositionMs = (session.resumePositionSec * 1_000).toLong(),
+                        initialPositionMs = position,
                         useBackgroundService = false,
                         requestHeaders = session.headers,
                         streamMimeType = when (session.streamType.lowercase()) {
@@ -430,6 +459,9 @@ internal fun PlatformVideoPlayer(card: PlatformCard, onBack: () -> Unit) {
                     Row {
                         if ((detail?.routes?.size ?: 0) > 1) TextButton(onClick = { picker = "线路" }) { Text("线路", color = Color.White) }
                         if ((route?.episodes?.size ?: 0) > 1) TextButton(onClick = { picker = "选集" }) { Text("选集", color = Color.White) }
+                        if (dongpian && session.qualities.size > 1) TextButton(onClick = { picker = "画质" }) {
+                            Text(session.qualities.firstOrNull { it.active }?.label ?: "画质", color = Color.White)
+                        }
                     }
                     FeedPlaybackDock(
                         isPlaying, position, if (card.isLive) 0L else duration, false, speed, false,
@@ -446,12 +478,26 @@ internal fun PlatformVideoPlayer(card: PlatformCard, onBack: () -> Unit) {
                 val options = when (picker) {
                     "线路" -> detail?.routes.orEmpty().mapIndexed { index, item -> item.name.ifBlank { "线路 ${index + 1}" } to (index == routeIndex) }
                     "选集" -> route?.episodes.orEmpty().mapIndexed { index, item -> item.title.ifBlank { "第 ${index + 1} 集" } to (index == episodeIndex) }
+                    "画质" -> playback?.qualities.orEmpty().map { it.label to it.active }
                     else -> speeds.map { "${it}×" to (it == speed) }
                 }
                 SoftLightOptionOverlay(picker, options, onSelect = { index ->
                     when (picker) {
-                        "线路" -> { routeIndex = index; episodeIndex = 0 }
-                        "选集" -> episodeIndex = index
+                        "线路" -> if (routeIndex != index) {
+                            saveProgress()
+                            routeIndex = index
+                            episodeIndex = 0
+                            quality = ""
+                        }
+                        "选集" -> if (episodeIndex != index) {
+                            saveProgress()
+                            episodeIndex = index
+                            quality = ""
+                        }
+                        "画质" -> playback?.qualities?.getOrNull(index)?.takeUnless { it.active }?.let {
+                            resumeAfterQuality = position
+                            quality = it.id
+                        }
                         else -> speed = speeds[index]
                     }
                     picker = ""

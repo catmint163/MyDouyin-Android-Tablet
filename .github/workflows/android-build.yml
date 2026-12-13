@@ -87,33 +87,39 @@ jobs:
           file ../app/src/main/jniLibs/arm64-v8a/libhg_bridge.so
           readelf -l ../app/src/main/jniLibs/arm64-v8a/libhg_bridge.so | grep -E "LOAD|Align" || true
 
-      - name: Setup release keystore
+      - name: Setup persistent release signing
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          SIGNING_CERT_SHA256: ${{ vars.APK_SIGNING_CERT_SHA256 }}
         run: |
-          if [ -n "${{ secrets.KEYSTORE_BASE64 }}" ]; then
-            echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 --decode > "${RUNNER_TEMP}/release.keystore"
-            echo "KEYSTORE_PATH=${RUNNER_TEMP}/release.keystore" >> "$GITHUB_ENV"
-            echo "KEYSTORE_PASSWORD=${{ secrets.KEYSTORE_PASSWORD }}" >> "$GITHUB_ENV"
-            echo "KEY_ALIAS=${{ secrets.KEY_ALIAS }}" >> "$GITHUB_ENV"
-            echo "KEY_PASSWORD=${{ secrets.KEY_PASSWORD }}" >> "$GITHUB_ENV"
-          else
-            keytool -genkeypair -v \
-              -keystore "${RUNNER_TEMP}/release.keystore" \
-              -storetype PKCS12 \
-              -alias mydouyin \
-              -keyalg RSA -keysize 2048 -validity 10000 \
-              -storepass mydouyin123 -keypass mydouyin123 \
-              -dname "CN=MyDouyin-Android, O=OpenSource, C=CN"
-            echo "KEYSTORE_PATH=${RUNNER_TEMP}/release.keystore" >> "$GITHUB_ENV"
-            echo "KEYSTORE_PASSWORD=mydouyin123" >> "$GITHUB_ENV"
-            echo "KEY_ALIAS=mydouyin" >> "$GITHUB_ENV"
-            echo "KEY_PASSWORD=mydouyin123" >> "$GITHUB_ENV"
+          if [[ -z "$KEYSTORE_BASE64" || -z "$KEYSTORE_PASSWORD" || -z "$KEY_ALIAS" || -z "$KEY_PASSWORD" ]]; then
+            echo "::error::Configure the persistent APK signing keystore and credentials before publishing a tag."
+            exit 1
           fi
+          if [[ ! "$SIGNING_CERT_SHA256" =~ ^[[:xdigit:]]{64}$ ]]; then
+            echo "::error::Set APK_SIGNING_CERT_SHA256 to the release certificate SHA-256 fingerprint."
+            exit 1
+          fi
+          umask 077
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/release.keystore"
+          {
+            echo "KEYSTORE_PATH=$RUNNER_TEMP/release.keystore"
+            echo "KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD"
+            echo "KEY_ALIAS=$KEY_ALIAS"
+            echo "KEY_PASSWORD=$KEY_PASSWORD"
+            echo "APK_SIGNING_CERT_SHA256=${SIGNING_CERT_SHA256,,}"
+            echo "ORG_GRADLE_PROJECT_myDouyinSignPublishedApks=true"
+          } >> "$GITHUB_ENV"
 
-      - name: Package the upstream seven-source core (arm64-v8a)
+      - name: Package the upstream Android core (arm64-v8a)
         run: |
-          archive="$RUNNER_TEMP/mydouyin-tv-0.2.80-arm64-v8a.apk"
-          curl -fsSL --retry 3 https://github.com/margbug01/MyDouyin/releases/download/v0.2.80/mydouyin-tv-0.2.80-arm64-v8a.apk -o "$archive"
-          echo "5fb9801ddb34529757341ecc8bc4e9fdd3d84532a5fad983752e42c77283e79e  $archive" | sha256sum --check
+          archive="$RUNNER_TEMP/mydouyin-tv-0.3.10-arm64-v8a.apk"
+          curl -fsSL --retry 3 https://github.com/margbug01/MyDouyin/releases/download/v0.3.10/mydouyin-tv-0.3.10-arm64-v8a.apk -o "$archive"
+          echo "f20fdba153a222ff057615ea59190004cb26646b1b0ca7bf11246fbd5427881f  $archive" | sha256sum --check
           unzip -p "$archive" lib/arm64-v8a/libmydouyin_core.so > app/src/main/jniLibs/arm64-v8a/libmydouyin_core.so
 
       - name: Set up Gradle
@@ -129,14 +135,21 @@ jobs:
             echo "ORG_GRADLE_PROJECT_myDouyinVersionCode=$((100 + GITHUB_RUN_NUMBER))" >> "$GITHUB_ENV"
           fi
 
+      - name: Build development APK
+        if: "!startsWith(github.ref, 'refs/tags/v')"
+        run: gradle assembleDebug --no-daemon --stacktrace
+
       - name: Build Debug & Release APKs
+        if: startsWith(github.ref, 'refs/tags/v')
         run: gradle assembleDebug assembleRelease --no-daemon --stacktrace
 
       - name: Prepare APK artifacts
         run: |
           mkdir -p dist
           cp app/build/outputs/apk/debug/app-debug.apk dist/MyDouyin-Android-arm64-debug.apk
-          cp app/build/outputs/apk/release/app-release.apk dist/MyDouyin-Android-arm64-release.apk
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            cp app/build/outputs/apk/release/app-release.apk dist/MyDouyin-Android-arm64-release.apk
+          fi
           ls -lh dist/
 
       - name: Build tablet preview APK for the release
@@ -144,6 +157,19 @@ jobs:
         run: |
           gradle -I gradle/tablet-preview.init.gradle :app:assembleDebug --no-daemon --stacktrace
           cp app/build/outputs/apk/debug/app-debug.apk dist/MyDouyin-Tablet-Preview.apk
+
+      - name: Verify signing certificates for published APKs
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          apksigner="$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -n 1)"
+          for apk in dist/*.apk; do
+            report="$("$apksigner" verify --print-certs "$apk")"
+            signer="$(awk -F ': ' '/^Signer #1 certificate SHA-256 digest:/{ print tolower($2) }' <<< "$report")"
+            if [[ "$signer" != "$APK_SIGNING_CERT_SHA256" ]]; then
+              echo "::error::Unexpected signer for $apk"
+              exit 1
+            fi
+          done
 
       - name: Upload APK artifacts
         uses: actions/upload-artifact@v4

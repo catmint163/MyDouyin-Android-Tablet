@@ -206,7 +206,7 @@ internal fun DesktopPlaybackBar(
                 if (!compact || duration <= 0) Spacer(Modifier.weight(1f))
                 if (wideBar && autoNext != null) DesktopBarText("连播", onToggleAutoNext, autoNext)
                 if (wideBar && quality != null) DesktopBarText(quality, onQuality)
-                DesktopBarText(if (speed == 1f && !compact) "倍速" else "${speed}×", onSpeed)
+                DesktopBarText(if (speed == 1f) "1×" else "${speed}×", onSpeed)
                 IconButton(onClick = onMute, modifier = Modifier.size(32.dp)) {
                     Icon(if (muted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
                         if (muted) "取消静音" else "静音", Modifier.size(17.dp), tint = Color.White)

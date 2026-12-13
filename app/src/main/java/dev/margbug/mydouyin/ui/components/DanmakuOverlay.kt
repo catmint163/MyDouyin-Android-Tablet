@@ -24,7 +24,8 @@ fun DanmakuOverlay(
     speedFactor: Float = 1.0f,
     fontScale: Float = 1.0f,
     areaRatio: Float = 0.65f,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    constantScrollSpeed: Boolean = false
 ) {
     if (!enabled || items.isEmpty()) return
 
@@ -57,17 +58,18 @@ fun DanmakuOverlay(
     // VSYNC tick state read ONLY inside Canvas draw lambda -> zero recomposition per frame,
     // and throttled when paused to save battery.
     val vsyncTick = remember { mutableLongStateOf(0L) }
-    LaunchedEffect(enabled, items) {
-        var wasPlaying = true
+    LaunchedEffect(clock, enabled) {
+        var pausedAt = -1L
         while (enabled) {
             if (clock.isPlaying()) {
-                wasPlaying = true
+                pausedAt = -1L
                 withFrameNanos { frameNanos ->
                     vsyncTick.longValue = frameNanos
                 }
             } else {
-                if (wasPlaying) {
-                    wasPlaying = false
+                val now = clock.nowMs()
+                if (now != pausedAt) {
+                    pausedAt = now
                     vsyncTick.longValue = System.nanoTime()
                 }
                 kotlinx.coroutines.delay(120L)
@@ -81,8 +83,14 @@ fun DanmakuOverlay(
         val usableHeight = (heightPx * areaRatio.coerceIn(0.25f, 1.0f)).coerceAtLeast(laneHeightPx)
         val laneCount = floor(usableHeight / laneHeightPx).toInt().coerceIn(1, 14)
 
-        val scheduled = remember(items, widthPx, laneCount, textSizePx, scrollDurationMs) {
-            DanmakuScheduler.schedule(
+        val realtime = remember(clock, widthPx, laneCount, textSizePx, scrollDurationMs, gapPx, constantScrollSpeed) {
+            if (constantScrollSpeed && widthPx > 0f) RealtimeDanmaku(widthPx, laneCount, scrollDurationMs, gapPx) else null
+        }
+        val realtimeItems = remember(items, realtime) {
+            if (realtime != null) items.filter { it.text.isNotBlank() }.sortedBy { it.atMs } else emptyList()
+        }
+        val scheduled = remember(items, widthPx, laneCount, textSizePx, scrollDurationMs, gapPx, realtime) {
+            if (realtime != null) emptyList() else DanmakuScheduler.schedule(
                 items = items,
                 paint = fillPaint,
                 canvasWidth = widthPx,
@@ -97,16 +105,18 @@ fun DanmakuOverlay(
             // Read vsyncTick to subscribe ONLY the GPU draw pass to VSYNC
             @Suppress("UNUSED_VARIABLE")
             val tick = vsyncTick.longValue
-            val nowMs = clock.nowMs()
+            val frame = clock.frame()
+            val nowMs = if (realtime != null) frame.motionMs else frame.mediaMs
+            val displayed = realtime?.update(realtimeItems, frame, fillPaint) ?: scheduled
             val maxWin = scrollDurationMs.coerceAtLeast(4500L)
-            val startIdx = DanmakuScheduler.lowerBoundIndex(scheduled, nowMs - maxWin)
+            val startIdx = if (realtime != null) 0 else DanmakuScheduler.lowerBoundIndex(scheduled, nowMs - maxWin)
 
             drawIntoCanvas { canvas ->
                 val nc = canvas.nativeCanvas
-                for (i in startIdx until scheduled.size) {
-                    val sd = scheduled[i]
-                    if (sd.startMs > nowMs) break
-                    if (nowMs > sd.endMs) continue
+                for (i in startIdx until displayed.size) {
+                    val sd = displayed[i]
+                    if (sd.startMs > nowMs && realtime == null) break
+                    if (nowMs < sd.startMs || nowMs > sd.endMs) continue
 
                     val d = sd.item
                     val x = when (d.mode) {

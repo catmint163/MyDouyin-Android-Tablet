@@ -22,6 +22,7 @@ enum class AppMode(val label: String, val brand: String, val sourceId: String, v
     BILI("B站", "MyBili", "bili", Color(0xFFFF6B9A)),
     YOUTUBE("YouTube", "MyYouTube", "youtube", Color(0xFFFF4545)),
     RENREN("人人视频", "MyRenren", "renren", Color(0xFFB58CFF)),
+    DONGPIAN("懂片帝", "MyDongpian", "dongpian", Color(0xFF6366F1)),
     TVBOX("TVBox 影视", "MyTV", "tvbox", Color(0xFF0EA5E9))
 }
 

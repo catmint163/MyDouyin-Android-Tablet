@@ -479,10 +479,11 @@ struct DyDanmakuQuery {
     id: String,
     #[serde(default)]
     duration_ms: i64,
+    start_ms: Option<i64>,
 }
 
 async fn handle_dy_danmaku(State(st): State<AppState>, Query(q): Query<DyDanmakuQuery>) -> Response {
-    match st.dy.danmaku(q.id.trim(), q.duration_ms).await {
+    match st.dy.danmaku(q.id.trim(), q.duration_ms, q.start_ms).await {
         Ok(items) => Json(json!({ "items": items })).into_response(),
         Err(e) => err_json(StatusCode::BAD_GATEWAY, e),
     }

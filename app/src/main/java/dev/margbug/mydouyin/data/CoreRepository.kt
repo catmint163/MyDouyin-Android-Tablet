@@ -159,8 +159,8 @@ class CoreRepository {
     suspend fun dyReplies(videoId: String, cid: String, cursor: Int): CommentsResponse =
         get("/api/dy/replies?id=${enc(videoId)}&cid=${enc(cid)}&cursor=$cursor")
 
-    suspend fun dyDanmaku(videoId: String, durationMs: Long): List<DanmakuItem> =
-        get<DanmakuResponse>("/api/dy/danmaku?id=${enc(videoId)}&durationMs=$durationMs").items
+    suspend fun dyDanmaku(videoId: String, durationMs: Long, startMs: Long): List<DanmakuItem> =
+        get<DanmakuResponse>("/api/dy/danmaku?id=${enc(videoId)}&durationMs=$durationMs&startMs=$startMs").items
 
     suspend fun dyLiveList(reset: Boolean = false): List<DyVideo> =
         get<DyVideoListResponse>("/api/dy/live/list?reset=${if (reset) 1 else 0}").items

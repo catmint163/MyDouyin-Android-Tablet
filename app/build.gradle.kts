@@ -48,6 +48,10 @@ android {
         }
         debug {
             isMinifyEnabled = false
+            if (providers.gradleProperty("myDouyinSignPublishedApks").orNull == "true") {
+                require(!System.getenv("KEYSTORE_PATH").isNullOrBlank()) { "A release keystore is required for published APKs" }
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
     }
 

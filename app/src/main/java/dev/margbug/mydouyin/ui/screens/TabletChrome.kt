@@ -72,6 +72,7 @@ private val AppMode.iconResource: Int
         AppMode.BILI -> R.drawable.platform_bilibili
         AppMode.YOUTUBE -> R.drawable.platform_youtube
         AppMode.RENREN -> R.drawable.platform_renren
+        AppMode.DONGPIAN -> R.drawable.platform_dongpian
         AppMode.TVBOX -> R.drawable.platform_tvbox
     }
 
@@ -175,7 +176,7 @@ internal fun DesktopHeader(
             if (showActions) {
                 if (onMessages != null) HeaderInboxButton(Icons.AutoMirrored.Filled.Send, "消息", foreground, onClick = onMessages)
                 if (onNotices != null) HeaderInboxButton(Icons.Default.NotificationsNone, "通知", foreground, unreadNotices, onNotices)
-                SourceAccountButton(mode, account, foreground, onAccount)
+                if (mode != AppMode.DONGPIAN) SourceAccountButton(mode, account, foreground, onAccount)
             }
         }
     }

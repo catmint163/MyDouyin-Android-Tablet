@@ -1,37 +1,55 @@
 package dev.margbug.mydouyin.ui.components
 
 import android.os.SystemClock
+import kotlin.math.abs
 
-/**
- * Lock-free monotonic playback clock interpolated between ExoPlayer position ticks
- * so 60/90/120Hz VSYNC animations move smoothly without polling player.currentPosition every frame.
- */
+/** Interpolates the player position between updates for frame-synced overlays. */
 class PlaybackClock {
-    @Volatile
-    private var anchorMediaMs: Long = 0L
+    internal data class Frame(val mediaMs: Long, val motionMs: Long, val discontinuity: Long)
 
-    @Volatile
-    private var anchorMonoNs: Long = SystemClock.elapsedRealtimeNanos()
+    private data class Anchor(
+        val position: Long,
+        val timeNs: Long,
+        val playing: Boolean,
+        val speed: Float,
+        val motionNs: Long = 0L,
+        val discontinuity: Long = 0L
+    ) {
+        private fun elapsed(time: Long) = if (playing) (time - timeNs).coerceAtLeast(0L) else 0L
 
-    @Volatile
-    private var playing: Boolean = false
+        fun positionAt(time: Long): Long = if (!playing) position else {
+            position + (elapsed(time) * speed.toDouble() / 1_000_000.0).toLong()
+        }
 
-    @Volatile
-    private var playbackSpeed: Float = 1.0f
-
-    fun sync(mediaPosMs: Long, isPlaying: Boolean, speed: Float) {
-        anchorMediaMs = mediaPosMs.coerceAtLeast(0L)
-        anchorMonoNs = SystemClock.elapsedRealtimeNanos()
-        playing = isPlaying
-        playbackSpeed = speed.coerceIn(0.25f, 4.0f)
+        fun motionAt(time: Long) = motionNs + elapsed(time)
     }
 
-    fun nowMs(): Long {
-        if (!playing) return anchorMediaMs
-        val deltaNs = (SystemClock.elapsedRealtimeNanos() - anchorMonoNs).coerceAtLeast(0L)
-        val deltaMs = ((deltaNs.toDouble() * playbackSpeed) / 1_000_000.0).toLong()
-        return anchorMediaMs + deltaMs
+    @Volatile
+    private var anchor = Anchor(0L, SystemClock.elapsedRealtimeNanos(), false, 1f)
+
+    fun sync(mediaPosMs: Long, isPlaying: Boolean, speed: Float, discontinuity: Boolean = false) {
+        val now = SystemClock.elapsedRealtimeNanos()
+        val previous = anchor
+        val actual = mediaPosMs.coerceAtLeast(0L)
+        val predicted = previous.positionAt(now)
+        val nextSpeed = speed.coerceIn(0.25f, 4f)
+        val position = when {
+            discontinuity -> actual
+            previous.playing && isPlaying && nextSpeed != previous.speed && abs(actual - predicted) <= 250L -> predicted
+            previous.playing && isPlaying && predicted > actual && predicted - actual <= 250L -> predicted
+            else -> actual
+        }
+        anchor = Anchor(position, now, isPlaying, nextSpeed, previous.motionAt(now),
+            previous.discontinuity + if (discontinuity) 1L else 0L)
     }
 
-    fun isPlaying(): Boolean = playing
+    fun nowMs(): Long = anchor.positionAt(SystemClock.elapsedRealtimeNanos())
+
+    fun isPlaying(): Boolean = anchor.playing
+
+    internal fun frame(): Frame {
+        val current = anchor
+        val now = SystemClock.elapsedRealtimeNanos()
+        return Frame(current.positionAt(now), current.motionAt(now) / 1_000_000L, current.discontinuity)
+    }
 }

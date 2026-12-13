@@ -17,6 +17,7 @@ val INTERFACE_SCALE_RANGE = 75..115
 data class AppSettings(
     val themeMode: ThemeMode = ThemeMode.DARK,
     val defaultSpeed: Float = 1.0f,
+    val douyinPlaybackSpeed: Float = 1.0f,
     val danmakuEnabled: Boolean = true,
     val danmakuOpacity: Float = 0.90f,
     val danmakuSpeed: Float = 1.0f,
@@ -65,6 +66,7 @@ class SettingsStore(context: Context) {
         return AppSettings(
             themeMode = theme,
             defaultSpeed = prefs.getFloat("default_speed", 1.0f),
+            douyinPlaybackSpeed = prefs.getFloat("douyin_playback_speed", 1.0f),
             danmakuEnabled = prefs.getBoolean("danmaku_enabled", true),
             danmakuOpacity = prefs.getFloat("danmaku_opacity", 0.90f),
             danmakuSpeed = prefs.getFloat("danmaku_speed", 1.0f),
@@ -93,6 +95,7 @@ class SettingsStore(context: Context) {
         prefs.edit()
             .putInt("theme_mode", next.themeMode.ordinal)
             .putFloat("default_speed", next.defaultSpeed)
+            .putFloat("douyin_playback_speed", next.douyinPlaybackSpeed)
             .putBoolean("danmaku_enabled", next.danmakuEnabled)
             .putFloat("danmaku_opacity", next.danmakuOpacity)
             .putFloat("danmaku_speed", next.danmakuSpeed)

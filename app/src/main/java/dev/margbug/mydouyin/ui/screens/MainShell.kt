@@ -360,6 +360,9 @@ fun MainShell(
             LocalOnDarkMedia provides isDarkMediaBackdrop,
             LocalAutoHidePlaybackControls provides settings.autoHidePlaybackControls,
             LocalStretchVideoToFill provides settings.stretchVideoToFill,
+            LocalDouyinSpeedChange provides { speed ->
+                settingsStore.update { it.copy(douyinPlaybackSpeed = speed) }
+            },
             LocalDouyinQualityChange provides { resolution ->
                 settingsStore.update {
                     it.copy(douyinHighestQuality = false, douyinPreferredResolution = resolution)
@@ -506,7 +509,7 @@ fun MainShell(
                                             }
                                         )
                                     }
-                                } else PlatformVideoPlayer(ov.card, onBack = { overlay = ov.returnTo })
+                                } else PlatformVideoPlayer(ov.card, historyScope = scope, onBack = { overlay = ov.returnTo })
                             }
                             OverlayRoute.None -> {
                                 var switcherOpen by remember { mutableStateOf(false) }
@@ -626,7 +629,9 @@ fun MainShell(
                                                     overlay = OverlayRoute.BiliPlayer(bvid, cid)
                                                 }
                                             )
-                                            RootTab.HISTORY -> HistoryScreen(
+                                            RootTab.HISTORY -> if (activeMode == AppMode.DONGPIAN) {
+                                                PlatformHistoryScreen(activeMode.sourceId) { overlay = OverlayRoute.PlatformPlayer(it) }
+                                            } else HistoryScreen(
                                                 repo = repo,
                                                 state = sessionState.history,
                                                 onOpenItem = { item ->

@@ -71,7 +71,7 @@ internal suspend fun loadSourceAccount(
         SourceAccount(it.name, CoreManager.imageUrl("bili", it.avatar),
             if (it.mid > 0) Uri.parse("https://space.bilibili.com/${it.mid}") else null)
     }
-    AppMode.TVBOX -> null
+    AppMode.TVBOX, AppMode.DONGPIAN -> null
     else -> PlatformCore.get(context).auth(mode.sourceId).takeIf { it.signedIn }?.let {
         SourceAccount(it.account, profile = if (mode == AppMode.YOUTUBE) {
             Uri.parse("https://www.youtube.com/feed/you")

@@ -700,13 +700,20 @@ impl DouyinClient {
         Ok((items, next_cursor, has_more))
     }
 
-    pub async fn danmaku(&self, video_id: &str, duration_ms: i64) -> Result<Vec<DyDanmaku>, String> {
-        let len = duration_ms.max(30_000);
+    pub async fn danmaku(&self, video_id: &str, duration_ms: i64, start_ms: Option<i64>) -> Result<Vec<DyDanmaku>, String> {
+        let start = start_ms.unwrap_or(0).max(0);
+        let window_end = start.saturating_add(32_000);
+        let len = if duration_ms > 0 { duration_ms } else { window_end };
+        let end = if start_ms.is_some() { len.min(window_end) } else { len };
+        if start >= end {
+            return Ok(Vec::new());
+        }
         let q = format!(
-            "app_name=aweme&format=json&group_id={}&item_id={}&start_time=0&end_time={}&duration={}",
+            "app_name=aweme&format=json&group_id={}&item_id={}&start_time={}&end_time={}&duration={}",
             url_enc(video_id),
             url_enc(video_id),
-            len,
+            start,
+            end,
             len
         );
         let val = self.get_json("GET", "/aweme/v1/web/danmaku/get_v2/", &q).await?;
@@ -715,9 +722,9 @@ impl DouyinClient {
             for (idx, d) in list.iter().enumerate() {
                 let text = d.get("text").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
                 let at_ms = d.get("offset_time").and_then(|v| v.as_i64()).unwrap_or(0).max(0);
-                if !text.is_empty() && at_ms <= len {
+                if !text.is_empty() && at_ms >= start && at_ms < end {
                     out.push(DyDanmaku {
-                        id: format!("dy-{}-{}", idx, at_ms),
+                        id: format!("dy-{}-{}-{}", start, idx, at_ms),
                         at_ms,
                         text,
                         mode: 1,
