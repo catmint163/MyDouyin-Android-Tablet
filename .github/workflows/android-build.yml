@@ -164,9 +164,10 @@ jobs:
           apksigner="$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -n 1)"
           for apk in dist/*.apk; do
             report="$("$apksigner" verify --print-certs "$apk")"
-            signer="$(awk -F ': ' '/^Signer #1 certificate SHA-256 digest:/{ print tolower($2) }' <<< "$report")"
-            if [[ "$signer" != "$APK_SIGNING_CERT_SHA256" ]]; then
-              echo "::error::Unexpected signer for $apk"
+            # Build Tools 37 labels signers by signature scheme. Compare every APK signer.
+            signers="$(awk '/ certificate SHA-256 digest: / && !/^Source Stamp Signer/ { print tolower($NF) }' <<< "$report" | sort -u)"
+            if [[ "$signers" != "$APK_SIGNING_CERT_SHA256" ]]; then
+              echo "::error::Expected the pinned APK signer for $apk, found: ${signers:-none}"
               exit 1
             fi
           done
