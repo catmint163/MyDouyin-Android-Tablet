@@ -36,6 +36,7 @@ data class AppSettings(
     val stretchVideoToFill: Boolean = false,
     val douyinHighestQuality: Boolean = false,
     val douyinPreferredResolution: Int = 0,
+    val douyinFilterRecommendedLive: Boolean = false,
     val collectedCompactTabs: Set<String> = emptySet()
 )
 
@@ -85,6 +86,7 @@ class SettingsStore(context: Context) {
             stretchVideoToFill = prefs.getBoolean("stretch_video_to_fill", false),
             douyinHighestQuality = prefs.getBoolean("douyin_highest_quality", false),
             douyinPreferredResolution = prefs.getInt("douyin_preferred_resolution", 0),
+            douyinFilterRecommendedLive = prefs.getBoolean("douyin_filter_recommended_live", false),
             collectedCompactTabs = prefs.getStringSet("collected_compact_tabs", null).orEmpty().toSet()
         )
     }
@@ -114,6 +116,7 @@ class SettingsStore(context: Context) {
             .putBoolean("stretch_video_to_fill", next.stretchVideoToFill)
             .putBoolean("douyin_highest_quality", next.douyinHighestQuality)
             .putInt("douyin_preferred_resolution", next.douyinPreferredResolution)
+            .putBoolean("douyin_filter_recommended_live", next.douyinFilterRecommendedLive)
             .putStringSet("collected_compact_tabs", next.collectedCompactTabs)
             .apply()
     }

@@ -248,6 +248,22 @@ internal fun SettingsScreen(
             }
         }
 
+        CupertinoGroupedSection(header = "抖音 · 推荐内容", glass = true) {
+            CupertinoListRow(
+                title = "过滤直播",
+                subtitle = "仅在抖音推荐中隐藏直播，不影响直播频道",
+                showDivider = false,
+                trailing = {
+                    CupertinoSwitch(
+                        checked = settings.douyinFilterRecommendedLive,
+                        onCheckedChange = { enabled ->
+                            settingsStore.update { it.copy(douyinFilterRecommendedLive = enabled) }
+                        }
+                    )
+                }
+            )
+        }
+
         CupertinoGroupedSection(
             header = "抖音画质",
             glass = true,

@@ -66,6 +66,7 @@ internal class DouyinFeedState {
     var pageIndex by mutableIntStateOf(0)
     var error by mutableStateOf<String?>(null)
     var excludedIds: Set<String> = emptySet()
+    var liveFilterApplied = false
     val savedPositions = mutableMapOf<String, Long>()
 }
 

@@ -43,7 +43,7 @@ internal val LocalOpenDouyinPanelVideo = compositionLocalOf<((DyVideo) -> Unit)?
 internal val LocalOpenDouyinPanelSearch = compositionLocalOf<((String) -> Unit)?> { null }
 internal val LocalDouyinCommentAccountSynced = compositionLocalOf<() -> Unit> { {} }
 
-private enum class PanelTab(val label: String) {
+internal enum class PanelTab(val label: String) {
     AUTHOR("TA 的作品"), COMMENTS("评论"), MIX("合集"), RELATED("相关推荐")
 }
 
@@ -53,7 +53,9 @@ internal fun DouyinCommentPanel(
     video: DyVideo,
     overlayPanel: Modifier,
     loadReplies: suspend (String, Boolean, String) -> CommentsResponse,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    initialTab: PanelTab = PanelTab.COMMENTS,
+    onCollectionResolved: (String, String) -> Unit = { _, _ -> }
 ) {
     val context = LocalContext.current
     val openVideo = LocalOpenDouyinPanelVideo.current
@@ -64,12 +66,13 @@ internal fun DouyinCommentPanel(
     DisposableEffect(video.id) {
         onDispose { authorizedBrowser?.destroy() }
     }
-    var selected by remember(video.id) { mutableStateOf(PanelTab.COMMENTS) }
+    var selected by remember(video.id) { mutableStateOf(initialTab) }
     var mixId by remember(video.id) { mutableStateOf(video.mixId) }
     var mixName by remember(video.id) { mutableStateOf(video.mixName) }
     var word by remember(video.id) { mutableStateOf(video.commentPrompt) }
     var emojis by remember(repo) { mutableStateOf<Map<String, String>>(emptyMap()) }
-    LaunchedEffect(repo) {
+    LaunchedEffect(repo, selected) {
+        if (selected != PanelTab.COMMENTS || emojis.isNotEmpty()) return@LaunchedEffect
         try {
             emojis = repo.dyEmojiCatalog()
         } catch (cancelled: CancellationException) {
@@ -78,8 +81,8 @@ internal fun DouyinCommentPanel(
             // Keep the original text if the emoji catalog is temporarily unavailable.
         }
     }
-    LaunchedEffect(video.id) {
-        if (word.isBlank()) {
+    LaunchedEffect(video.id, selected) {
+        if (selected == PanelTab.COMMENTS && word.isBlank()) {
             word = try {
                 repo.dyCommentPrompt(video.id)
             } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { "" }
@@ -91,6 +94,7 @@ internal fun DouyinCommentPanel(
                 val detail = repo.dyVideo(video.id)
                 mixId = detail.mixId
                 mixName = detail.mixName
+                if (mixId.isNotBlank()) onCollectionResolved(mixId, mixName)
             } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) {
                 // The current video may have no collection.
             }
@@ -164,7 +168,17 @@ internal fun DouyinCommentPanel(
                         else -> "暂无相关推荐"
                     },
                     heading = mixName.takeIf { selected == PanelTab.MIX }.orEmpty(),
-                    onOpen = openVideo?.let { open -> { item -> onDismiss(); open(item) } },
+                    currentVideoId = video.id.takeIf { selected == PanelTab.MIX },
+                    onOpen = openVideo?.let { open ->
+                        { item ->
+                            val target = if (selected == PanelTab.MIX) item.copy(
+                                mixId = item.mixId.ifBlank { mixId },
+                                mixName = item.mixName.ifBlank { mixName }
+                            ) else item
+                            onDismiss()
+                            open(target)
+                        }
+                    },
                     load = { cursor, shown ->
                         when (selected) {
                             PanelTab.AUTHOR -> if (video.authorId.isBlank()) DyUserPosts()
@@ -191,6 +205,7 @@ private fun PanelVideoList(
     emptyLabel: String,
     heading: String,
     onOpen: ((DyVideo) -> Unit)?,
+    currentVideoId: String?,
     load: suspend (String, List<DyVideo>) -> DyUserPosts
 ) {
     val c = LocalCupertinoColors.current
@@ -218,8 +233,9 @@ private fun PanelVideoList(
     LazyColumn(verticalArrangement = Arrangement.spacedBy(9.dp)) {
         if (heading.isNotBlank()) item { Text(heading, color = c.label, style = MaterialTheme.typography.titleSmall) }
         items(videos, key = { it.id }) { item ->
+            val current = item.id == currentVideoId
             Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
-                .clickable(enabled = onOpen != null) { onOpen?.invoke(item) }, horizontalArrangement = Arrangement.spacedBy(8.dp),
+                .clickable(enabled = onOpen != null && !current) { onOpen?.invoke(item) }, horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 AsyncImage(CoreManager.imageUrl("dy", item.wideCover.ifBlank { item.cover.ifBlank { item.poster } }), null,
                     Modifier.size(width = 96.dp, height = 56.dp).clip(RoundedCornerShape(7.dp)).background(c.separator),
@@ -227,8 +243,10 @@ private fun PanelVideoList(
                 Column(Modifier.weight(1f)) {
                     Text(item.desc.ifBlank { item.author }, color = c.label, style = MaterialTheme.typography.bodySmall,
                         maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    if (item.durationMs > 0) Text(formatDuration(item.durationMs),
-                        color = c.secondaryLabel, style = MaterialTheme.typography.labelSmall)
+                    val duration = formatDuration(item.durationMs).takeIf { item.durationMs > 0 }.orEmpty()
+                    val caption = if (current) listOf("正在播放", duration).filter { it.isNotBlank() }.joinToString(" · ") else duration
+                    if (caption.isNotBlank()) Text(caption,
+                        color = if (current) c.accent else c.secondaryLabel, style = MaterialTheme.typography.labelSmall)
                 }
             }
         }

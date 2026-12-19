@@ -1,9 +1,13 @@
 package dev.margbug.mydouyin.ui.screens
 
+import android.app.Activity
+import android.app.PictureInPictureParams
 import android.content.Intent
 import android.content.pm.ActivityInfo
+import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.net.Uri
+import android.util.Rational
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
 import androidx.compose.animation.AnimatedVisibility
@@ -105,6 +109,22 @@ private val SPEED_OPTIONS = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f, 3.0f)
 private const val DANMAKU_WINDOW_MS = 32_000L
 internal val LocalDouyinSpeedChange = compositionLocalOf<(Float) -> Unit> { {} }
 
+private fun enterDouyinPictureInPicture(activity: Activity, width: Int, height: Int) {
+    val ratio = if (width <= 0 || height <= 0) Rational(16, 9) else {
+        // Android accepts ratios from 1:2.39 to 2.39:1 for regular PiP.
+        val aspect = width.toDouble() / height
+        when {
+            aspect < 100.0 / 239 -> Rational(100, 239)
+            aspect > 239.0 / 100 -> Rational(239, 100)
+            else -> Rational(width, height)
+        }
+    }
+    val entered = runCatching {
+        activity.enterPictureInPictureMode(PictureInPictureParams.Builder().setAspectRatio(ratio).build())
+    }.getOrDefault(false)
+    if (!entered) activity.toast("系统暂时无法进入画中画")
+}
+
 private data class PendingDouyinReply(val request: DouyinReplyRequest, val result: CompletableDeferred<CommentsResponse?>)
 
 @Composable
@@ -122,11 +142,13 @@ fun DouyinScreen(
 ) {
     val c = LocalCupertinoColors.current
     val tabletLayout = LocalTabletLayout.current
+    val inPip = LocalPlatformPictureInPicture.current
     val scope = rememberCoroutineScope()
     val feed = state.feed
     var widescreenActive by remember { mutableStateOf(false) }
     var feedRequest by remember { mutableStateOf<Job?>(null) }
     var feedRequestId by remember { mutableIntStateOf(0) }
+    val filterRecommendedLive by rememberUpdatedState(settings.douyinFilterRecommendedLive)
 
     fun loadMoreFeed(reset: Boolean = false) {
         if (!reset && state.feedLoading) return
@@ -154,7 +176,8 @@ fun DouyinScreen(
                 repeat(3) {
                     val existingIds = feed.videos.mapTo(HashSet()) { it.id }
                     val fresh = repo.dyFeed().filter {
-                        it.id !in feed.excludedIds && existingIds.add(it.id)
+                        (!filterRecommendedLive || !it.isLive) &&
+                            it.id !in feed.excludedIds && existingIds.add(it.id)
                     }
                     if (fresh.isNotEmpty()) {
                         feed.videos = feed.videos + fresh
@@ -223,10 +246,20 @@ fun DouyinScreen(
         }
     }
 
-    LaunchedEffect(state.activeTab, isScreenActive) {
-        if (isScreenActive && state.activeTab == DouyinSubTab.RECOMMEND && feed.videos.isEmpty() && feed.error == null) {
-            loadMoreFeed()
+    LaunchedEffect(state.activeTab, isScreenActive, settings.douyinFilterRecommendedLive) {
+        if (!isScreenActive || state.activeTab != DouyinSubTab.RECOMMEND) return@LaunchedEffect
+        if (feed.liveFilterApplied != filterRecommendedLive) {
+            feed.liveFilterApplied = filterRecommendedLive
+            feed.error = null
         }
+        if (filterRecommendedLive && feed.videos.any { it.isLive }) {
+            val keptBeforeCurrent = feed.videos.take(feed.pageIndex).count { !it.isLive }
+            val filtered = feed.videos.filterNot { it.isLive }
+            feed.pageIndex = keptBeforeCurrent.coerceAtMost(filtered.lastIndex.coerceAtLeast(0))
+            feed.videos = filtered
+            feed.error = null
+        }
+        if (feed.videos.isEmpty() && feed.error == null) loadMoreFeed()
     }
 
     LaunchedEffect(accountKey) {
@@ -483,7 +516,7 @@ fun DouyinScreen(
         }
 
         AnimatedVisibility(
-            visible = showSubTabs && !widescreenActive,
+            visible = showSubTabs && !widescreenActive && !inPip,
             enter = fadeIn() + slideInVertically { -it / 2 },
             exit = fadeOut() + slideOutVertically { -it / 2 },
             modifier = Modifier
@@ -540,6 +573,7 @@ private fun DouyinFeedPager(
     val safeInitPage = feed.pageIndex.coerceIn(0, (videos.size - 1).coerceAtLeast(0))
     val pagerState = rememberPagerState(initialPage = safeInitPage, pageCount = { videos.size })
     val controls = remember { PlaybackControlsVisibility() }
+    val inPip = LocalPlatformPictureInPicture.current
     RegisterFeedPlaybackControls(controls, isScreenActive)
     val scope = rememberCoroutineScope()
     val activity = LocalActivity.current
@@ -581,9 +615,9 @@ private fun DouyinFeedPager(
         }
     }
 
-    LaunchedEffect(pagerState.currentPage, videos.size) {
+    LaunchedEffect(pagerState.currentPage, videos.size, inPip) {
         feed.pageIndex = pagerState.currentPage
-        if (pagerState.currentPage >= videos.size - 2) {
+        if (!inPip && pagerState.currentPage >= videos.size - 2) {
             onNeedMore()
         }
     }
@@ -596,7 +630,8 @@ private fun DouyinFeedPager(
 
     VerticalPager(
         state = pagerState,
-        beyondViewportPageCount = 1,
+        beyondViewportPageCount = if (inPip) 0 else 1,
+        userScrollEnabled = !inPip,
         key = { videos[it].id },
         modifier = Modifier.fillMaxSize()
     ) { page ->
@@ -606,7 +641,7 @@ private fun DouyinFeedPager(
             settings = settings,
             video = vid,
             isActive = isScreenActive && pagerState.currentPage == page,
-            prepareNext = isScreenActive && page == pagerState.currentPage + 1,
+            prepareNext = isScreenActive && !inPip && page == pagerState.currentPage + 1,
             feedControls = controls,
             onRefreshFeed = onRefresh,
             autoNext = state.autoNext,
@@ -653,6 +688,7 @@ private fun DouyinVideoPage(
     val c = LocalCupertinoColors.current
     val context = LocalContext.current
     val activity = LocalActivity.current
+    val inPip = LocalPlatformPictureInPicture.current
     val portraitPlayer = LocalConfiguration.current.orientation == Configuration.ORIENTATION_PORTRAIT
     val haptic = LocalHapticFeedback.current
     val clock = remember(video.id) { PlaybackClock() }
@@ -693,7 +729,10 @@ private fun DouyinVideoPage(
     val isManagedWidescreen = externalWidescreenMode != null && onExternalSetWidescreen != null
     var localWidescreenMode by remember(video.id) { mutableStateOf(false) }
     val widescreenMode = externalWidescreenMode ?: localWidescreenMode
-    var showComments by remember(video.id) { mutableStateOf(false) }
+    var panelTab by remember(video.id) { mutableStateOf<PanelTab?>(null) }
+    val showComments = panelTab != null
+    var collectionId by remember(video.id, video.mixId) { mutableStateOf(video.mixId) }
+    var collectionName by remember(video.id, video.mixName) { mutableStateOf(video.mixName) }
     var replyVerification by remember(video.id) { mutableStateOf<PendingDouyinReply?>(null) }
     var preferWebReplies by remember(video.id) { mutableStateOf(false) }
     var playError by remember(video.id) { mutableStateOf<String?>(null) }
@@ -725,11 +764,16 @@ private fun DouyinVideoPage(
     var loadedUrl by remember(video.id) { mutableStateOf<String?>(null) }
     var historyRecorded by remember(video.id) { mutableStateOf(false) }
     var preloadFailed by remember(video.id, requestedUrl) { mutableStateOf(false) }
+    var preloadedUrl by remember(video.id) { mutableStateOf<String?>(null) }
     val latestIsActive by rememberUpdatedState(isActive)
     val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
-    val canPreload = prepareNext && lifecycleState.isAtLeast(Lifecycle.State.STARTED) &&
+    val canPreload = prepareNext && lifecycleState.isAtLeast(Lifecycle.State.RESUMED) &&
         !video.isLive && !video.isAlbum
     val tabletPlayer = LocalTabletLayout.current && !widescreenMode
+    val enterPip: (() -> Unit)? = activity
+        ?.takeIf { isActive && !inPip && !video.isAlbum && !listenOnly && proxyUrl != null &&
+            playError == null && it.packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE) }
+        ?.let { host -> { enterDouyinPictureInPicture(host, videoWidth, videoHeight) } }
     val mediaHaze = remember { HazeState() }
     val shareLink = remember(video.id, video.isLive, liveWebRid, video.isAlbum) {
         val id = if (video.isLive) liveWebRid else video.id
@@ -776,7 +820,7 @@ private fun DouyinVideoPage(
 
     LaunchedEffect(isActive) {
         if (!isActive) {
-            showComments = false
+            panelTab = null
             showMore = false
             showShare = false
         }
@@ -923,10 +967,11 @@ private fun DouyinVideoPage(
         }
     }
 
-    // Becoming the current page keeps the existing request and the same cache key.
-    LaunchedEffect(shouldResolve, proxyUrl, lifecycleState.isAtLeast(Lifecycle.State.STARTED)) {
+    // Playback keeps the existing route and consumes the cache without waiting for the preloader.
+    LaunchedEffect(canPreload, proxyUrl, loadedUrl, requestedUrl) {
         val url = proxyUrl ?: return@LaunchedEffect
-        if (canPreload) {
+        if (canPreload && loadedUrl == requestedUrl && preloadedUrl != url) {
+            preloadedUrl = url
             try {
                 DouyinPlaybackCache.preload(context, url)
             } catch (cancelled: CancellationException) {
@@ -955,8 +1000,8 @@ private fun DouyinVideoPage(
 
     val danmakuWindow = posMs.coerceAtLeast(0L) / DANMAKU_WINDOW_MS
     val danmakuDuration = durMs
-    LaunchedEffect(isActive, showDanmaku, video.id, danmakuWindow, danmakuDuration) {
-        if (isActive && showDanmaku && !video.isAlbum && !video.isLive && danmakuDuration > 0L) {
+    LaunchedEffect(isActive, inPip, showDanmaku, video.id, danmakuWindow, danmakuDuration) {
+        if (isActive && !inPip && showDanmaku && !video.isAlbum && !video.isLive && danmakuDuration > 0L) {
             for (window in listOf(danmakuWindow, danmakuWindow + 1, danmakuWindow - 1)) {
                 val start = window * DANMAKU_WINDOW_MS
                 if (window < 0 || start >= danmakuDuration || start in danmakuWindows) continue
@@ -1004,7 +1049,7 @@ private fun DouyinVideoPage(
                     }
             ) {
                 Box(Modifier.fillMaxSize().hazeSource(mediaHaze)) {
-                    if (!video.isAlbum && !settings.stretchVideoToFill && !zoom) {
+                    if (!inPip && !video.isAlbum && !settings.stretchVideoToFill && !zoom) {
                         AsyncImage(
                             model = CoreManager.imageUrl("dy", video.cover.ifBlank { video.poster }),
                             contentDescription = null,
@@ -1074,12 +1119,14 @@ private fun DouyinVideoPage(
                                 isActive = isActive,
                                 isPlayingRequested = isPlaying,
                                 speed = effectiveSpeed,
-                                repeatMode = if (video.isLive || (autoNext && onSkipNext != null)) {
+                                repeatMode = if (video.isLive || (!inPip && autoNext && onSkipNext != null)) {
                                     Player.REPEAT_MODE_OFF
                                 } else Player.REPEAT_MODE_ONE,
-                                resizeMode = if (zoom && !settings.stretchVideoToFill) {
-                                    AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-                                } else null,
+                                resizeMode = when {
+                                    inPip -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+                                    zoom && !settings.stretchVideoToFill -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                                    else -> null
+                                },
                                 backgroundColor = Color.Transparent,
                                 volume = if (muted) 0f else 1f,
                                 seekToMs = seekToMs,
@@ -1097,9 +1144,9 @@ private fun DouyinVideoPage(
                                     videoHeight = h
                                 },
                                 onIsPlayingChanged = { playing -> isPlaying = playing },
-                                onSkipNext = onSkipNext,
-                                onSkipPrevious = onSkipPrevious,
-                                onEnded = { if (autoNext && !video.isLive) onSkipNext?.invoke() },
+                                onSkipNext = onSkipNext.takeUnless { inPip },
+                                onSkipPrevious = onSkipPrevious.takeUnless { inPip },
+                                onEnded = { if (!inPip && autoNext && !video.isLive) onSkipNext?.invoke() },
                                 onError = { playError = it },
                                 modifier = Modifier.fillMaxSize()
                             )
@@ -1122,7 +1169,7 @@ private fun DouyinVideoPage(
                         DanmakuOverlay(
                             items = danmakuList,
                             clock = clock,
-                            enabled = showDanmaku && isActive && !listenOnly,
+                            enabled = showDanmaku && isActive && !listenOnly && !inPip,
                             opacity = settings.danmakuOpacity,
                             speedFactor = settings.danmakuSpeed,
                             fontScale = settings.danmakuFontScale,
@@ -1138,7 +1185,7 @@ private fun DouyinVideoPage(
                     }
                 }
 
-                if (isActive && video.isLive && showLiveChat && !listenOnly) {
+                if (isActive && !inPip && video.isLive && showLiveChat && !listenOnly) {
                     BoxWithConstraints(Modifier.matchParentSize().statusBarsPadding()) {
                         val fitVideo = !settings.stretchVideoToFill && !zoom && videoWidth > 0 && videoHeight > 0
                         val aspect = if (fitVideo) videoWidth.toFloat() / videoHeight else 0f
@@ -1158,7 +1205,7 @@ private fun DouyinVideoPage(
                 }
 
                 AnimatedVisibility(
-                    visible = longPressBoosting,
+                    visible = longPressBoosting && !inPip,
                     enter = fadeIn(),
                     exit = fadeOut(),
                     modifier = Modifier
@@ -1186,7 +1233,7 @@ private fun DouyinVideoPage(
                     }
                 }
 
-                if (!isPlaying) {
+                if (!inPip && !isPlaying) {
                     SoftLightSurface(
                         shape = CircleShape,
                         onDarkMedia = true,
@@ -1204,7 +1251,7 @@ private fun DouyinVideoPage(
                     }
                 }
 
-                if (playError != null) {
+                if (!inPip && playError != null) {
                     CupertinoGlassSurface(
                         shape = RoundedCornerShape(14.dp),
                         color = Color.Black.copy(alpha = 0.72f),
@@ -1220,7 +1267,7 @@ private fun DouyinVideoPage(
                 }
 
                 AnimatedVisibility(
-                    visible = controls.visible,
+                    visible = controls.visible && !inPip,
                     enter = fadeIn(),
                     exit = fadeOut(),
                     modifier = Modifier.fillMaxSize()
@@ -1243,7 +1290,7 @@ private fun DouyinVideoPage(
                                 localLiked = localLiked,
                                 onLike = { localLiked = !localLiked },
                                 onComments = {
-                                    if (video.isLive) showLiveChat = !showLiveChat else showComments = true
+                                    if (video.isLive) showLiveChat = !showLiveChat else panelTab = PanelTab.COMMENTS
                                 },
                                 onShare = if (shareLink != null) ({ showShare = true }) else null,
                                 onCollect = if (tabletPlayer && !video.isLive && video.id.isNotBlank()) {
@@ -1289,6 +1336,13 @@ private fun DouyinVideoPage(
                                 if (!widescreenMode) {
                                     FeedVideoDetails(video, Modifier.padding(end = 56.dp), avatar = false)
                                 }
+                                if (!video.isLive && collectionId.isNotBlank()) {
+                                    DouyinCollectionPill(
+                                        name = collectionName,
+                                        onClick = { panelTab = PanelTab.MIX },
+                                        modifier = Modifier.align(Alignment.Start).padding(end = 56.dp)
+                                    )
+                                }
                                 if (video.isLive) {
                                     LivePlaybackBar(
                                         playing = isPlaying,
@@ -1304,6 +1358,7 @@ private fun DouyinVideoPage(
                                             selectedLiveQuality?.name ?: liveRoomDetails?.defaultQuality.orEmpty().ifBlank { "画质" }
                                         } else null,
                                         onQuality = { showQualities = true },
+                                        onPictureInPicture = enterPip,
                                         onEnterRoom = onOpenLiveRoom?.takeIf { liveWebRid.isNotBlank() && !widescreenMode }?.let { open ->
                                             { open(video.copy(live = liveRoomDetails, qualities = liveQualities)) }
                                         }
@@ -1324,7 +1379,8 @@ private fun DouyinVideoPage(
                                         onSpeed = { showSpeedPicker = true },
                                         onFullscreen = if (!video.isAlbum && (canEnterFullscreen || widescreenMode)) {
                                             { setWidescreen(!widescreenMode) }
-                                        } else null
+                                        } else null,
+                                        onPictureInPicture = enterPip
                                     )
                                 } else {
                                     DesktopPlaybackBar(
@@ -1349,7 +1405,8 @@ private fun DouyinVideoPage(
                                         onFullscreen = if (video.isAlbum) null else ({ setWidescreen(!widescreenMode) }),
                                         compact = !tabletPlayer,
                                         moreOptions = showPlaybackOptions,
-                                        onMoreOptionsChange = { showPlaybackOptions = it }
+                                        onMoreOptionsChange = { showPlaybackOptions = it },
+                                        onPictureInPicture = enterPip
                                     )
                                 }
                             }
@@ -1357,7 +1414,7 @@ private fun DouyinVideoPage(
                     }
                 }
 
-                if (showSpeedPicker) {
+                if (!inPip && showSpeedPicker) {
                     SoftLightOptionOverlay(
                         title = "选择播放倍速",
                         options = SPEED_OPTIONS.map { sp -> "${sp}x" to (sp == speed) },
@@ -1368,7 +1425,7 @@ private fun DouyinVideoPage(
                         onDismiss = { showSpeedPicker = false }
                     )
                 }
-                if (showQualities) {
+                if (!inPip && showQualities) {
                     val liveSelected = selectedLiveQuality?.name ?: liveRoomDetails?.defaultQuality.orEmpty()
                     SoftLightOptionOverlay(
                         title = "画质",
@@ -1384,7 +1441,7 @@ private fun DouyinVideoPage(
                         onDismiss = { showQualities = false }
                     )
                 }
-                if (showMore && shareLink != null) {
+                if (!inPip && showMore && shareLink != null) {
                     val actions = buildList<Pair<String, () -> Unit>> {
                         onRefreshFeed?.let { refresh -> add("刷新推荐" to refresh) }
                         if (!video.isLive) {
@@ -1421,16 +1478,18 @@ private fun DouyinVideoPage(
                 }
             }
 
-            if (showShare && shareLink != null) {
+            if (!inPip && showShare && shareLink != null) {
                 DouyinShareDialog(repo, video, shareLink, download, onDismiss = { showShare = false })
             }
 
-            if (showComments) {
+            if (!inPip && showComments) {
                 DouyinCommentPanel(
                     repo = repo,
-                    video = video,
+                    video = video.copy(mixId = collectionId, mixName = collectionName),
                     loadReplies = ::loadReplies,
-                    onDismiss = { showComments = false },
+                    onCollectionResolved = { id, name -> collectionId = id; collectionName = name },
+                    onDismiss = { panelTab = null },
+                    initialTab = panelTab ?: PanelTab.COMMENTS,
                     overlayPanel = playbackCommentsPanel(
                         sidePanel = tabletPlayer || widescreenMode,
                         topClearance = if (tabletPlayer) DesktopHeaderHeight else 0.dp
@@ -1531,7 +1590,7 @@ internal fun DouyinFullScreenSinglePlayer(
             isActive = true,
             onWidescreenChange = { widescreenActive = it }
         )
-        if (!widescreenActive) {
+        if (!widescreenActive && !LocalPlatformPictureInPicture.current) {
             CupertinoGlassSurface(
                 shape = CircleShape,
                 color = Color.Black.copy(alpha = 0.45f),
@@ -1558,6 +1617,7 @@ internal fun DouyinLivePlayerOverlay(
     val activity = LocalActivity.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val inPip = LocalPlatformPictureInPicture.current
     var fullscreen by remember { mutableStateOf(false) }
     var isPlaying by remember(room.id) { mutableStateOf(true) }
     var proxyUrl by remember(room.id) { mutableStateOf<String?>(null) }
@@ -1578,6 +1638,12 @@ internal fun DouyinLivePlayerOverlay(
     var err by remember(room.id) { mutableStateOf<String?>(null) }
     var reloadTrigger by remember(room.id) { mutableIntStateOf(0) }
     val liveControls = rememberPlaybackControls(room.id, showQualityPicker)
+    var videoWidth by remember(room.id) { mutableIntStateOf(room.width) }
+    var videoHeight by remember(room.id) { mutableIntStateOf(room.height) }
+    val enterPip: (() -> Unit)? = activity
+        ?.takeIf { !inPip && proxyUrl != null && err == null &&
+            it.packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE) }
+        ?.let { host -> { enterDouyinPictureInPicture(host, videoWidth, videoHeight) } }
 
     fun setFullscreen(enabled: Boolean) {
         fullscreen = enabled
@@ -1673,8 +1739,8 @@ internal fun DouyinLivePlayerOverlay(
     }
 
     Column(Modifier.fillMaxSize().background(c.background)
-        .then(if (fullscreen) Modifier else Modifier.safeDrawingPadding().imePadding())) {
-        if (!fullscreen) {
+        .then(if (fullscreen || inPip) Modifier else Modifier.safeDrawingPadding().imePadding())) {
+        if (!fullscreen && !inPip) {
             Row(Modifier.fillMaxWidth().padding(end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = onClose) { Icon(Icons.Default.ArrowBackIosNew, "返回") }
                 Text("直播", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
@@ -1683,8 +1749,8 @@ internal fun DouyinLivePlayerOverlay(
             }
         }
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()
-            .padding(horizontal = if (fullscreen) 0.dp else 8.dp)) {
-            val showInteraction = interactionOpen && !fullscreen
+            .padding(horizontal = if (fullscreen || inPip) 0.dp else 8.dp)) {
+            val showInteraction = interactionOpen && !fullscreen && !inPip
             val sidePanel = maxWidth >= 620.dp && maxWidth > maxHeight
             val panelWidth = (maxWidth * 0.27f).coerceIn(236.dp, 365.dp)
             val panelHeight = maxHeight * 0.42f
@@ -1709,6 +1775,8 @@ internal fun DouyinLivePlayerOverlay(
                         isPlayingRequested = isPlaying,
                         volume = if (muted) 0f else 1f,
                         repeatMode = Player.REPEAT_MODE_OFF,
+                        resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT.takeIf { inPip },
+                        onVideoSizeChanged = { w, h -> videoWidth = w; videoHeight = h },
                         mediaMeta = MediaTrackMeta(
                             id = room.id,
                             title = room.desc.ifBlank { "${room.author} 直播中" },
@@ -1733,7 +1801,7 @@ internal fun DouyinLivePlayerOverlay(
                     }
                 }
 
-                if (!isPlaying && err == null && proxyUrl != null) {
+                if (!inPip && !isPlaying && err == null && proxyUrl != null) {
                     SoftLightSurface(
                         shape = CircleShape,
                         onDarkMedia = true,
@@ -1747,10 +1815,10 @@ internal fun DouyinLivePlayerOverlay(
                     }
                 }
 
-                if (chatEnabled) LiveDanmakuOverlay(messages,
+                if (!inPip && chatEnabled) LiveDanmakuOverlay(messages,
                     Modifier.align(Alignment.TopStart).fillMaxWidth().height(118.dp))
 
-                if (liveControls.visible || !fullscreen) {
+                if (!inPip && (liveControls.visible || !fullscreen)) {
                     Column(
                         Modifier.align(Alignment.BottomCenter).fillMaxWidth()
                             .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.78f))))
@@ -1785,6 +1853,7 @@ internal fun DouyinLivePlayerOverlay(
                             onDanmaku = { chatEnabled = !chatEnabled },
                             onMute = { muted = !muted },
                             onFullscreen = { setFullscreen(!fullscreen) },
+                            onPictureInPicture = enterPip,
                             quality = activeQuality.ifBlank { "画质" }.takeIf { liveQualities.size > 1 },
                             onQuality = { showQualityPicker = true },
                             interaction = interactionOpen,
@@ -1801,7 +1870,7 @@ internal fun DouyinLivePlayerOverlay(
                     }
                 }
 
-                if (showQualityPicker && liveQualities.isNotEmpty()) {
+                if (!inPip && showQualityPicker && liveQualities.isNotEmpty()) {
                     SoftLightOptionOverlay(
                         title = "选择直播清晰度",
                         options = liveQualities.map { q -> q.name to (q.name == activeQuality) },
@@ -1816,7 +1885,7 @@ internal fun DouyinLivePlayerOverlay(
                     )
                 }
 
-                if (err != null) {
+                if (!inPip && err != null) {
                     SoftLightSurface(
                         shape = RoundedCornerShape(16.dp),
                         onDarkMedia = true,

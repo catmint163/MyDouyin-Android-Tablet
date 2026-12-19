@@ -114,6 +114,7 @@ internal fun CommentsSheet(
     var page by remember { mutableStateOf<CommentsResponse?>(null) }
     var items by remember { mutableStateOf<List<UnifiedComment>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
+    var initialFetchStarted by remember { mutableStateOf(false) }
     var loadingMore by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var moreError by remember { mutableStateOf<String?>(null) }
@@ -323,7 +324,12 @@ internal fun CommentsSheet(
         }
     }
 
-    LaunchedEffect(Unit) { fetchInitial() }
+    LaunchedEffect(alternateContent == null) {
+        if (alternateContent == null && !initialFetchStarted) {
+            initialFetchStarted = true
+            fetchInitial()
+        }
+    }
     LaunchedEffect(page, nearEnd, moreError, loadingMore) {
         val current = page
         if (paginationCursor != null && current?.hasMore == true && nearEnd && moreError == null && !loadingMore) {

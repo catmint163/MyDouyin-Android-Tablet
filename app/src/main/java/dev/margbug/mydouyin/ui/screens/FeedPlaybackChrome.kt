@@ -25,6 +25,8 @@ import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.CropFree
 import androidx.compose.material.icons.filled.Subtitles
+import androidx.compose.material.icons.filled.Layers
+import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
@@ -76,6 +78,7 @@ internal fun LivePlaybackBar(
     interaction: Boolean = false,
     onInteraction: (() -> Unit)? = null,
     onEnterRoom: (() -> Unit)? = null,
+    onPictureInPicture: (() -> Unit)? = null,
 ) {
     BoxWithConstraints(modifier.fillMaxWidth()) {
         val width = maxWidth
@@ -115,6 +118,9 @@ internal fun LivePlaybackBar(
                 }
                 LiveBarIcon(if (muted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
                     if (muted) "取消静音" else "静音", onMute)
+                if (onPictureInPicture != null) {
+                    LiveBarIcon(Icons.Default.PictureInPictureAlt, "小窗播放（画中画）", onPictureInPicture)
+                }
                 LiveBarIcon(if (fullscreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
                     if (fullscreen) "退出直播全屏" else "直播全屏", onFullscreen)
             }
@@ -127,6 +133,33 @@ private fun LiveBarIcon(icon: ImageVector, label: String, onClick: () -> Unit, s
     IconButton(onClick = onClick, modifier = Modifier.size(44.dp)) {
         Icon(icon, label, tint = if (selected) LocalCupertinoColors.current.accent else Color.White,
             modifier = Modifier.size(18.dp))
+    }
+}
+
+@Composable
+internal fun DouyinCollectionPill(name: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    val foreground = Color.White.copy(alpha = 0.90f)
+    FloatingGlass(
+        modifier = modifier.widthIn(max = 420.dp),
+        shape = RoundedCornerShape(8.dp),
+        onMedia = true
+    ) {
+        Row(
+            Modifier.clickable(role = Role.Button, onClickLabel = "打开合集", onClick = onClick)
+                .heightIn(min = 28.dp)
+                .padding(horizontal = 8.dp, vertical = 3.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Icon(Icons.Default.Layers, null, Modifier.size(14.dp), tint = foreground)
+            Text(
+                name.takeIf { it.isNotBlank() }?.let { "合集 · $it" } ?: "合集",
+                color = foreground,
+                style = MaterialTheme.typography.labelMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
     }
 }
 
@@ -153,7 +186,8 @@ internal fun DesktopPlaybackBar(
     onFullscreen: (() -> Unit)?,
     compact: Boolean = false,
     moreOptions: Boolean = false,
-    onMoreOptionsChange: (Boolean) -> Unit = {}
+    onMoreOptionsChange: (Boolean) -> Unit = {},
+    onPictureInPicture: (() -> Unit)? = null
 ) {
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val wideBar = maxWidth >= if (compact) 440.dp else 550.dp
@@ -253,6 +287,11 @@ internal fun DesktopPlaybackBar(
                         }
                     }
                 }
+                if (onPictureInPicture != null) {
+                    IconButton(onClick = onPictureInPicture, modifier = Modifier.size(32.dp)) {
+                        Icon(Icons.Default.PictureInPictureAlt, "小窗播放（画中画）", Modifier.size(18.dp), tint = Color.White)
+                    }
+                }
                 if (onFullscreen != null) {
                     IconButton(onClick = onFullscreen, modifier = Modifier.size(32.dp)) {
                         Icon(if (fullscreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
@@ -299,7 +338,8 @@ internal fun FeedPlaybackDock(
     onToggleDanmaku: (() -> Unit)?,
     onSpeed: () -> Unit,
     onFullscreen: (() -> Unit)?,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onPictureInPicture: (() -> Unit)? = null
 ) {
     val accent = LocalCupertinoColors.current.accent
     Column(modifier.fillMaxWidth()) {
@@ -358,6 +398,10 @@ internal fun FeedPlaybackDock(
                     ) {
                         Text("${speed}×", color = Color.White, style = MaterialTheme.typography.labelLarge, maxLines = 1)
                     }
+                }
+                if (onPictureInPicture != null) {
+                    GlassIconButton(Icons.Default.PictureInPictureAlt, "小窗播放（画中画）",
+                        onPictureInPicture, tint = Color.White, onMedia = true)
                 }
                 if (onFullscreen != null) {
                     GlassIconButton(
